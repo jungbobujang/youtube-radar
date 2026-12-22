@@ -3,6 +3,7 @@ const path = require('path')
 const express = require('express')
 const cron = require('node-cron')
 const { createClient } = require('@supabase/supabase-js')
+const { createHmac } = require('crypto')
 const { createVqn, VQN } = require('./vqn')
 
 const {
@@ -3978,6 +3979,8 @@ app.post('/api/collect', requireAuth, async (req, res) => {
 const vqn = createVqn({
   app, supabase, requireAuth, ytGet, parseDuration, isQuotaError, sendYtError,
   addUnitsToday, logFailure, readSettings, toggleSetting,
+  // 접속 코드를 바꾸면 허브 열쇠도 바뀐다. 서비스 키로 만들어 열쇠에서 접속 코드를 알아낼 수 없다.
+  hubKey: createHmac('sha256', SUPABASE_SERVICE_KEY).update(`vqn-hub:${ACCESS_CODE}`).digest('base64url'),
   unitsToday: async () => (await unitsTodayFromDb())?.units ?? readUnitsToday()
 })
 
