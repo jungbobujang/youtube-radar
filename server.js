@@ -3,6 +3,7 @@ const path = require('path')
 const express = require('express')
 const cron = require('node-cron')
 const { createClient } = require('@supabase/supabase-js')
+const { createVqn, VQN } = require('./vqn')
 
 const {
   YT_API_KEY,
@@ -1244,7 +1245,9 @@ async function readSettings() {
     trendingOn: flags.has('trending_on'), // 기본 off
     prospectOn: flags.has('prospect_on'), // 정규 수집에 키워드 검색 포함 — 기본 off
     // 🔥 HOT 주간 탐사만 기본 on 이다. 끄면 'hot_weekly_off' 행이 생긴다.
-    hotWeeklyOn: !flags.has('hot_weekly_off')
+    hotWeeklyOn: !flags.has('hot_weekly_off'),
+    // 📺 VQN 매일 찾기도 기본 on (표가 없으면 켜져 있어도 돌지 않는다)
+    vqnDailyOn: !flags.has('vqn_daily_off')
   }
 }
 
@@ -2686,7 +2689,8 @@ const SETTING_FLAGS = {
   trending: { value: 'trending_on', label: '급상승 수집' },
   prospect: { value: 'prospect_on', label: '새 광맥 자동 탐사' },
   // 기본이 on 이라 '꺼 두었다' 는 사실을 행으로 남긴다 (다른 토글과 반대)
-  hotWeekly: { value: 'hot_weekly_off', label: 'HOT 주간 탐사 끔', inverted: true }
+  hotWeekly: { value: 'hot_weekly_off', label: 'HOT 주간 탐사 끔', inverted: true },
+  vqnDaily: { value: 'vqn_daily_off', label: 'VQN 매일 찾기 끔', inverted: true }
 }
 
 // 설정 행은 yt_watches 에 type='setting' 으로 들어간다. 그런데 초기 스키마의
@@ -3887,6 +3891,8 @@ async function estimateDailyUnits() {
     by['댓글 수집'] = Math.ceil(Math.min(picks, COMMENT_WEEKLY_CAP) / 7)
   }
 
+  if (settings.vqnDailyOn) by['VQN 매일 찾기'] = await vqn.estimate()
+
   const value = {
     total: Object.values(by).reduce((a, b) => a + b, 0),
     by,
@@ -3968,6 +3974,13 @@ app.post('/api/collect', requireAuth, async (req, res) => {
   }
 })
 
+// 📺 VQN 갱도 — 분야별 소재·CC BY 화면 찾기 (vqn.js)
+const vqn = createVqn({
+  app, supabase, requireAuth, ytGet, parseDuration, isQuotaError, sendYtError,
+  addUnitsToday, logFailure, readSettings, toggleSetting,
+  unitsToday: async () => (await unitsTodayFromDb())?.units ?? readUnitsToday()
+})
+
 app.use(express.static(path.join(__dirname, 'public')))
 
 // 재시작할 때마다 수집을 돌리면 배포 한 번에 한 사이클씩 태운다.
@@ -4008,6 +4021,11 @@ app.listen(PORT, () => {
   // 담아 둔 영상의 댓글은 주 1회만 갱신한다 (월요일 04:00, 영상 1건당 1유닛)
   cron.schedule('0 4 * * 1', () => {
     refreshPickComments().catch((err) => console.error('[comments] 주간 갱신 실패:', err.message))
+  }, { timezone: COLLECT_TZ })
+
+  // 📺 VQN — 매일 아침, 정규 수집이 끝난 뒤 남은 할당량으로 돈다
+  cron.schedule(VQN.CRON, () => {
+    vqn.daily().catch((err) => console.error('[vqn] 매일 찾기 실패:', err.message))
   }, { timezone: COLLECT_TZ })
 
   // 🔥 HOT 탐사 — 일요일 저녁 한 번 (기본 on, 감시 관리에서 끌 수 있다)

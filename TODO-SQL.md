@@ -392,6 +392,82 @@ drop table if exists public.yt_channel_dismissals;
 
 ---
 
+## 0-J. 📺 VQN 갱도 (v2.2) — ⚠️ **실행 대기**
+
+💎 광산에 `📺 VQN` 칩이 생깁니다. 감시 채널과 따로, 분야별 검색어를 매일 돌려
+**터진 소재**와 **CC BY 화면 후보**를 모읍니다. 기존 표는 건드리지 않습니다.
+
+```sql
+create table if not exists public.yt_vqn_terms (
+  id          bigserial primary key,
+  lane        text not null check (lane in ('topic', 'cc')),
+  sector      text not null,
+  keyword     text,
+  term        text not null,
+  region      text,
+  lang        text,
+  active      boolean not null default true,
+  last_run_at timestamptz,
+  last_found  int,
+  unique (lane, term)
+);
+
+create table if not exists public.yt_vqn_videos (
+  video_id      text primary key,
+  title         text not null,
+  channel_id    text,
+  channel_title text,
+  published_at  timestamptz,
+  duration_sec  int,
+  definition    text,
+  license       text,
+  description   text,
+  views         bigint default 0,
+  subscribers   bigint,
+  reach         numeric,
+  cc_flags      text[] not null default '{}',
+  cc_score      int not null default 0,
+  in_topic      boolean not null default false,
+  sector        text,
+  keyword       text,
+  term          text,
+  status        text not null default 'new' check (status in ('new', 'pick', 'skip')),
+  sent_at       timestamptz,
+  first_seen_at timestamptz not null default now(),
+  checked_at    timestamptz
+);
+
+create index if not exists yt_vqn_videos_topic_idx
+  on public.yt_vqn_videos (status, reach desc nulls last) where in_topic;
+create index if not exists yt_vqn_videos_cc_idx
+  on public.yt_vqn_videos (status, cc_score desc) where license = 'creativeCommon';
+
+-- 서비스 키로만 접근한다. 정책을 만들지 않아 anon 키로는 아무것도 못 읽는다.
+alter table public.yt_vqn_terms enable row level security;
+alter table public.yt_vqn_videos enable row level security;
+```
+
+### 실행하면
+
+- 검색어는 `yt_vqn_terms` 에 있는 것만 돕니다. 갱도 아래 검색어 칸에서 켜고 끄고 더합니다.
+  이 저장소는 공개라 처음 검색어 목록은 여기 두지 않습니다(따로 받은 SQL 로 넣습니다).
+- 매일 07:30(한국 시간)에 소재 20개 + CC BY 10개, **하루 약 3,060유닛**을 씁니다.
+  오늘 사용량이 8,000 에 닿으면 멈춥니다. 갱도 아래 검색어 칸에서 끌 수 있습니다.
+- 서버를 다시 띄울 필요는 없습니다.
+
+### 실행 안 하면
+
+`📺 VQN` 갱도가 안내 문구만 보여 주고 나머지는 그대로 돕니다. 할당량도 쓰지 않습니다.
+
+### 되돌리려면
+
+```sql
+drop table if exists public.yt_vqn_videos;
+drop table if exists public.yt_vqn_terms;
+```
+
+---
+
 ## 0. ✅ 에버그린·포화도 함수 — 실행 완료
 
 **상태: ✅ 실행·동작 확인 (2026-08-17).** 서버를 다시 띄워 확인한 결과 `[metric] ... 실패`
