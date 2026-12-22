@@ -1927,7 +1927,21 @@ function wireLazy(panel) {
 
 // ---------------------------------------------------------------- 📺 VQN 갱도
 
-const vq = { lane: 'topic', status: 'new', sector: '', sort: 'best', offset: 0 }
+const VQ_NONE = { sector: '', country: '', content: '', shot: '', length: '', year: '' }
+const vq = { lane: 'topic', status: 'new', ...VQ_NONE, sort: 'best', offset: 0 }
+const VQ_LENGTH = { a: '1분 미만', b: '1~4분', c: '4~10분', d: '10~20분', e: '20분 이상' }
+
+// 고르는 칸 하나. 지금 있는 것만 건수와 함께 보이고, 고른 값은 0건이어도 남겨 풀 수 있게 한다.
+function vqnPick(key, all, counts, { names = {}, byName = false } = {}) {
+  const keys = Object.keys(counts)
+  if (vq[key] && !keys.includes(vq[key])) keys.push(vq[key])
+  keys.sort((a, b) => (a === '미확인') - (b === '미확인')
+    || (byName ? 0 : (counts[b] ?? 0) - (counts[a] ?? 0)) || a.localeCompare(b, 'ko'))
+  if (key === 'year') keys.reverse()
+  return `<select data-vqf="${key}" aria-label="${all}" ${vq[key] ? 'style="border-color:currentColor;font-weight:700"' : ''}>
+    <option value="">${all}</option>${keys.map((k) =>
+      `<option value="${esc(k)}" ${vq[key] === k ? 'selected' : ''}>${esc(names[k] ?? k)} (${counts[k] ?? 0})</option>`).join('')}</select>`
+}
 const VQ_FLAG = {
   self: ['m-fresh', '🎥 직접 촬영 단서'], orig: ['m-fresh', '⬇️ 원본 링크 단서'],
   news: ['m-sat', '📺 방송 이름'], reup: ['m-sat', '♻️ 재업로드 의심']
@@ -1952,7 +1966,11 @@ function vqnRow(v) {
          title="이 채널의 신작·과거 영상도 모읍니다">+ 채널 감시</button>`
   return videoRow(v, chips, {
     noMore: true, tools: tools + watch,
-    metaExtra: `<div class="sub"><span>${esc(v.sector)}${v.keyword ? ` › ${esc(v.keyword)}` : ''}</span></div>`
+    metaExtra: `<div class="sub"><span>${[
+      v.countries?.[0] === '미확인' ? '' : `🌏 ${v.countries.map(esc).join('·')}`,
+      v.contents?.[0] === '미확인' ? '' : v.contents.map(esc).join(', '),
+      `${esc(v.sector)}${v.keyword ? ` › ${esc(v.keyword)}` : ''}`
+    ].filter(Boolean).join(' &nbsp;|&nbsp; ')}</span></div>`
   })
 }
 
@@ -1986,6 +2004,10 @@ async function renderVqn(panel) {
     `<button class="fmt-b ${vq[key] === v ? 'fmt-on' : ''}" data-vq="${key}|${v}">${t}</button>`).join('')
   const pages = Math.ceil(d.total / d.page)
   const page = Math.floor(vq.offset / d.page) + 1
+  const picked = Object.keys(VQ_NONE).some((k) => vq[k])
+  // 찾기는 검색어를 고르는 일이라 분야·나라만 따른다. 내용·길이는 찾아 온 뒤에야 알 수 있다.
+  const aim = [vq.sector, vq.country].filter(Boolean).join(' · ')
+  const runN = Math.min(d.manual, d.run_terms)
 
   panel.innerHTML = `
     ${shaftBar()}
@@ -1994,19 +2016,27 @@ async function renderVqn(panel) {
       <div class="fmt">${seg('status', [['new', '새로 찾음'], ['pick', '⭐ 담은 것'], ['skip', '제외']])}</div>
     </div>
     <div class="filters" style="flex-wrap:wrap">
-      <select id="vq-sector"><option value="">모든 분야</option>${sectors.map((s) =>
-        `<option ${vq.sector === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
+      ${vqnPick('sector', '모든 분야', d.facets.sector)}
+      ${vqnPick('country', '모든 나라', d.facets.country)}
+      ${vqnPick('content', '모든 내용', d.facets.content)}
+      ${cc ? vqnPick('shot', '모든 촬영', d.facets.shot) : ''}
+      ${vqnPick('length', '모든 길이', d.facets.length, { names: VQ_LENGTH, byName: true })}
+      ${vqnPick('year', '올린 해', d.facets.year, { byName: true })}
+      ${picked ? '<button class="btn-ghost btn-sm" id="vq-clear">✕ 분류 풀기</button>' : ''}
+    </div>
+    <div class="filters" style="flex-wrap:wrap">
       <select id="vq-sort">${[['best', cc ? '쓰기 좋은 순' : '많이 터진 순'], ['new', '새로 찾은 순'], ['views', '조회수 순']]
         .map(([v, t]) => `<option value="${v}" ${vq.sort === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
-      <button class="btn-ghost btn-sm" id="vq-run" title="오래 안 돌린 검색어 ${d.manual}개를 바로 돌립니다" ${d.running ? 'disabled' : ''}>${d.running ? '찾는 중…'
-        : `🔎 지금 찾기 (약 ${fmt(d.manual * 102)}유닛)`}</button>
+      <button class="btn-ghost btn-sm" id="vq-run" title="${runN ? `오래 안 돌린 검색어 ${runN}개를 바로 돌립니다` : '여기에 맞는 검색어가 없어요. 아래 검색어 칸에서 추가해 주세요'}"
+        ${d.running || !runN ? 'disabled' : ''}>${d.running ? '찾는 중…'
+        : `🔎 ${aim ? `${esc(aim)}만 ` : ''}지금 찾기 (${runN ? `약 ${fmt(runN * 102)}유닛` : '맞는 검색어 없음'})`}</button>
       ${vq.status === 'pick' && d.rows.length && d.hub_url
         ? '<button class="btn btn-sm" id="vq-send">📤 취재 허브로 보내기</button>' : ''}
     </div>
     <p class="muted" style="margin:0 0 8px"><span data-count="${d.total}">${d.total}건</span> · ${cc
       ? 'CC BY 는 업로더가 고른 표시라, 직접 찍은 영상인지 확인한 뒤에 써야 해요.'
       : '최근 1년, 4~20분 영상 중 구독자 수보다 많이 본 것. 남의 영상이라 기획 참고로만 봅니다.'}</p>
-    ${d.rows.length ? d.rows.map(vqnRow).join('') : `<p class="empty">${vq.status === 'new'
+    ${d.rows.length ? d.rows.map(vqnRow).join('') : `<p class="empty">${picked ? '고른 분류에 맞는 영상이 없어요.' : vq.status === 'new'
       ? '아직 찾은 영상이 없어요. 매일 아침 7시 30분에 돌고, [지금 찾기]로 바로 돌릴 수도 있어요.'
       : '여기에 해당하는 영상이 없어요.'}</p>`}
     ${pages > 1 ? `<div class="filters" style="margin-top:12px">
@@ -2033,10 +2063,11 @@ async function renderVqn(panel) {
   panel.querySelectorAll('[data-vq]').forEach((b) => {
     b.onclick = () => {
       const [k, v] = b.dataset.vq.split('|')
-      go({ [k]: v, ...(k === 'lane' ? { sector: '' } : {}) })
+      go({ [k]: v, ...(k === 'lane' ? VQ_NONE : {}) })
     }
   })
-  $('#vq-sector').onchange = (e) => go({ sector: e.target.value })
+  panel.querySelectorAll('[data-vqf]').forEach((s) => { s.onchange = () => go({ [s.dataset.vqf]: s.value }) })
+  if (picked) $('#vq-clear').onclick = () => go(VQ_NONE)
   $('#vq-sort').onchange = (e) => go({ sort: e.target.value })
   panel.querySelectorAll('[data-vpage]').forEach((b) => {
     b.onclick = () => { window.scrollTo({ top: 0 }); go({ offset: vq.offset + Number(b.dataset.vpage) * d.page }) }
@@ -2088,7 +2119,7 @@ async function renderVqn(panel) {
     e.target.disabled = true
     e.target.textContent = '찾는 중…'
     try {
-      const r = await post('/api/vqn/run', { lane: vq.lane })
+      const r = await post('/api/vqn/run', { lane: vq.lane, sector: vq.sector, country: vq.country })
       await render()
       toast($('#panel'), `검색어 ${r.terms}개 · 새 영상 ${r.added}건 · ${fmt(r.units)}유닛${
         r.stopped ? ' · 오늘 할당량을 아끼려고 멈췄어요' : ''}${r.errors.length ? ` · 실패 ${r.errors.length}건` : ''}`)
