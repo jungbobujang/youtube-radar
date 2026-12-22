@@ -1,0 +1,20 @@
+{
+  "name": "vqn-video",
+  "version": "0.1.0",
+  "private": true,
+  "description": "VQN 영상 모으기 — 분야별 소재와 CC BY 화면",
+  "type": "commonjs",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --env-file=.env server.js",
+    "check": "node --check server.js && node --check vqn.js && node --check vqn-tags.js"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.45.0",
+    "express": "^4.19.2",
+    "node-cron": "^3.0.3"
+  }
+}

@@ -1,0 +1,285 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>VQN 영상 모으기</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='7' fill='%23122e56'/><path d='M12 9v14l12-7z' fill='white'/></svg>">
+<style>
+  :root {
+    --bg: #f3f6fb; --surface: #fff; --ink: #14233a; --soft: #4d5d75; --faint: #6f7d93;
+    --line: #dbe4f0; --blue: #154fae; --navy: #122e56; --ok: #0c6b46; --warn: #7a4a06; --danger: #b2302a;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.6 'Pretendard Variable', Pretendard, -apple-system, 'Noto Sans KR', sans-serif; }
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  a { color: inherit; }
+  .hide { display: none !important; }
+  .wrap { max-width: 1040px; margin: 0 auto; padding: 0 16px 80px; }
+
+  header { background: var(--navy); color: #fff; margin-bottom: 18px; }
+  header .wrap { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px 16px; }
+  header h1 { font-size: 18px; margin: 0; flex: 1; white-space: nowrap; }
+  header .use { font-size: 13px; opacity: .85; }
+
+  .btn { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 8px; padding: 7px 13px; font-size: 14px; font-weight: 600; white-space: nowrap; text-decoration: none; }
+  .btn:hover { border-color: var(--blue); }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .pri { background: var(--blue); border-color: var(--blue); color: #fff; }
+
+  .bar { display: flex; gap: 8px 14px; flex-wrap: wrap; align-items: center; margin-bottom: 12px; }
+  .seg { display: flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: var(--surface); }
+  .seg button { border: 0; background: none; padding: 8px 14px; font-weight: 600; color: var(--soft); white-space: nowrap; }
+  .seg [aria-pressed=true] { background: var(--navy); color: #fff; }
+  select, input:not([type=checkbox]) { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); padding: 7px 10px; font-size: 14px; max-width: 100%; }
+  select.on { border-color: var(--blue); font-weight: 700; }
+  .grow { flex: 1; min-width: 150px; }
+
+  .row { display: flex; gap: 14px; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; }
+  .th { position: relative; flex: 0 0 150px; }
+  .th img { display: block; width: 100%; aspect-ratio: 16/9; object-fit: cover; border-radius: 6px; background: var(--line); }
+  .th i { position: absolute; right: 4px; bottom: 4px; background: rgba(0,0,0,.78); color: #fff; font: 600 11px/1.6 sans-serif; padding: 0 5px; border-radius: 3px; }
+  .meta { flex: 1; min-width: 0; }
+  .meta > a { font-weight: 700; text-decoration: none; overflow-wrap: anywhere; }
+  .meta > a:hover { text-decoration: underline; }
+  .sub { font-size: 13px; color: var(--faint); }
+  .sub b { color: var(--ok); }
+  .tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 5px; }
+  .tag { font-size: 12px; padding: 1px 8px; border-radius: 99px; background: #edf2f9; color: var(--soft); }
+  .tag.ok { background: #e0f4ea; color: var(--ok); }
+  .tag.warn { background: #fbeed8; color: var(--warn); }
+  .acts { display: flex; gap: 6px; flex: none; }
+
+  .note { background: #fff6e3; border: 1px solid #eed39b; border-radius: 10px; padding: 12px 14px; margin-bottom: 14px; }
+  .empty { text-align: center; color: var(--faint); padding: 44px 16px; }
+  .terms { margin-top: 26px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
+  .terms summary { cursor: pointer; font-weight: 700; }
+  .terms h3 { font-size: 14px; margin: 14px 0 4px; }
+  .terms label { display: inline-flex; gap: 5px; align-items: center; margin-right: 12px; font-size: 14px; }
+  #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 14px; max-width: 90vw; }
+  #gate { max-width: 340px; margin: 18vh auto 0; padding: 0 16px; }
+  #gate form { display: flex; gap: 8px; }
+  .err { color: var(--danger); font-size: 14px; min-height: 1.6em; }
+
+  @media (max-width: 720px) {
+    .row { flex-wrap: wrap; }
+    .th { flex-basis: 112px; }
+    .meta { flex: 1 1 160px; }
+    .acts { flex: 1 0 100%; }
+    .acts .btn { flex: 1; }
+    .seg button { padding: 8px 11px; }
+  }
+</style>
+</head>
+<body>
+<div id="gate" class="hide">
+  <h1 style="font-size:20px">VQN 영상 모으기</h1>
+  <form><input id="code" type="password" class="grow" placeholder="접속 코드" autocomplete="current-password" aria-label="접속 코드"><button class="btn pri">들어가기</button></form>
+  <p class="err" id="gate-err"></p>
+</div>
+<div id="app" class="hide">
+  <header><div class="wrap"><h1>VQN 영상 모으기</h1><span class="use" id="use"></span><a class="btn hide" id="hub" target="_blank" rel="noopener noreferrer">허브에서 보기 ↗</a></div></header>
+  <main class="wrap" id="main"><p class="empty">불러오는 중…</p></main>
+</div>
+<div id="toast" class="hide" role="status"></div>
+<script>
+const $ = (s, el = document) => el.querySelector(s)
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+const NONE = { sector: '', country: '', content: '', shot: '', length: '', year: '' }
+const view = { lane: 'topic', status: 'new', ...NONE, sort: 'best', offset: 0 }
+const LENGTH = { a: '1분 미만', b: '1~4분', c: '4~10분', d: '10~20분', e: '20분 이상' }
+const FLAG = { self: ['ok', '직접 촬영한 듯'], orig: ['ok', '원본 받기 링크'], news: ['warn', '방송 이름 있음'], reup: ['warn', '다시 올린 영상일 수 있음'] }
+let data = null
+let turn = 0
+let termsOpen = false
+
+async function api(path, body) {
+  const res = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined)
+  const json = await res.json().catch(() => ({}))
+  if (res.status === 401 && path !== '/api/login') gate(true)
+  if (!res.ok) throw new Error(json.error || '요청이 실패했어요')
+  return json
+}
+const why = (e) => (e instanceof TypeError ? '서버에 닿지 못했어요. 잠시 뒤 다시 해 주세요' : e.message)
+function toast(text) {
+  const t = $('#toast')
+  t.textContent = text
+  t.classList.remove('hide')
+  clearTimeout(t.timer)
+  t.timer = setTimeout(() => t.classList.add('hide'), 5000)
+}
+function gate(on) {
+  $('#gate').classList.toggle('hide', !on)
+  $('#app').classList.toggle('hide', on)
+  if (on) $('#code').focus()
+}
+
+const num = (n) => (n >= 1e4 ? `${(n / 1e4).toFixed(n >= 1e5 ? 0 : 1)}만` : Number(n || 0).toLocaleString())
+const clock = (s) => (s >= 3600 ? `${Math.floor(s / 3600)}:${String(Math.floor(s % 3600 / 60)).padStart(2, '0')}` : Math.floor(s / 60)) + `:${String(s % 60).padStart(2, '0')}`
+const known = (list) => (list ?? []).filter((x) => x !== '미확인')
+function code(value) {
+  let bin = ''
+  for (const b of new TextEncoder().encode(JSON.stringify(value))) bin += String.fromCharCode(b)
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+}
+const hubBase = () => data.hub_url.replace(/[/#]+$/, '')
+
+// 고르는 칸. 지금 있는 것만 건수와 함께 보이고, 고른 값은 0건이어도 남겨 풀 수 있게 한다.
+function pick(key, all, names) {
+  const counts = data.facets[key]
+  const keys = Object.keys(counts)
+  if (view[key] && !keys.includes(view[key])) keys.push(view[key])
+  keys.sort((a, b) => (a === '미확인') - (b === '미확인')
+    || (names || key === 'year' ? 0 : (counts[b] ?? 0) - (counts[a] ?? 0)) || a.localeCompare(b, 'ko'))
+  if (key === 'year') keys.reverse()
+  return `<select data-pick="${key}" aria-label="${all}" class="${view[key] ? 'on' : ''}"><option value="">${all}</option>${keys.map((k) =>
+    `<option value="${esc(k)}" ${view[key] === k ? 'selected' : ''}>${esc(names?.[k] ?? k)} (${counts[k] ?? 0})</option>`).join('')}</select>`
+}
+const seg = (key, defs) => `<div class="seg">${defs.map(([v, t]) =>
+  `<button data-seg="${key}|${v}" aria-pressed="${view[key] === v}">${t}</button>`).join('')}</div>`
+
+function row(v) {
+  const id = esc(v.video_id)
+  const url = `https://www.youtube.com/watch?v=${id}`
+  const tag = (t, kind = '') => `<span class="tag ${kind}">${esc(t)}</span>`
+  const cc = v.license === 'creativeCommon'
+  const tags = [
+    ...(cc ? [tag('CC BY 표시', 'ok'), ...(v.cc_flags ?? []).filter((f) => FLAG[f]).map((f) => tag(FLAG[f][1], FLAG[f][0]))] : []),
+    ...known(v.countries).map((c) => tag(c)), ...known(v.contents).map((c) => tag(c)),
+    tag(v.keyword ? `${v.sector} › ${v.keyword}` : v.sector), ...(v.sent_at ? [tag('허브로 보냄', 'ok')] : [])
+  ].join('')
+  const btn = (to, text, pri) => `<button class="btn ${pri ? 'pri' : ''}" data-set="${id}|${to}">${text}</button>`
+  return `<div class="row"><a class="th" href="${url}" target="_blank" rel="noopener noreferrer" tabindex="-1" aria-hidden="true"><img loading="lazy" alt="" src="https://i.ytimg.com/vi/${id}/mqdefault.jpg">${v.duration_sec == null ? '' : `<i>${clock(v.duration_sec)}</i>`}</a>
+    <div class="meta"><a href="${url}" target="_blank" rel="noopener noreferrer">${esc(v.title)}</a>
+      <div class="sub">${esc(v.channel_title)} · 조회 ${num(v.views)}${v.reach == null ? '' : ` · <b>구독자의 ${Number(v.reach).toFixed(1)}배</b>`}${v.published_at ? ` · ${esc(v.published_at.slice(0, 10))}` : ''}</div>
+      <div class="tags">${tags}</div></div>
+    <div class="acts">${v.status === 'new' ? btn('pick', '담기', true) + btn('skip', '제외') : btn('new', '되돌리기')}</div></div>`
+}
+
+function draw() {
+  const d = data
+  if (!d.ready) { $('#main').innerHTML = '<p class="empty">저장할 표가 아직 없어요. 저장소 TODO-SQL.md 의 0-J 를 Supabase 에서 한 번 실행해 주세요.</p>'; return }
+  const cc = view.lane === 'cc'
+  const terms = d.terms.filter((t) => t.lane === view.lane)
+  const on = terms.filter((t) => t.active).length
+  const sectors = [...new Set(terms.map((t) => t.sector))]
+  const picked = Object.keys(NONE).some((k) => view[k])
+  // 찾기는 검색어를 고르는 일이라 분야·나라만 따른다. 내용·길이는 찾아 온 뒤에야 알 수 있다.
+  const aim = [view.sector, view.country].filter(Boolean).join(' · ')
+  const left = Math.max(0, d.search_limit - d.searches)
+  const n = Math.min(d.manual, d.run_terms, left)
+  const pages = Math.ceil(d.total / d.page)
+  const page = Math.floor(view.offset / d.page) + 1
+
+  $('#use').textContent = d.has_key ? `오늘 찾기 ${d.searches} / ${d.search_limit}번` : ''
+  $('#hub').classList.toggle('hide', !d.hub_key)
+  if (d.hub_key) $('#hub').href = `${hubBase()}/#/youtube/connect/${code({ u: location.origin, k: d.hub_key })}`
+
+  $('#main').innerHTML = `
+    ${d.has_key ? '' : '<div class="note"><b>아직 새 영상을 찾지 않아요.</b> VQN 전용 유튜브 키를 넣으면 시작돼요. 지금까지 모은 영상은 그대로 보고 담을 수 있어요.</div>'}
+    <div class="bar">${seg('lane', [['topic', '소재'], ['cc', '쓸 수 있는 화면 (CC BY)']])}${seg('status', [['new', '새로 찾음'], ['pick', '담은 것'], ['skip', '제외']])}</div>
+    <div class="bar" style="gap:8px">${pick('sector', '모든 분야')}${pick('country', '모든 나라')}${pick('content', '모든 내용')}${cc ? pick('shot', '모든 촬영') : ''}${pick('length', '모든 길이', LENGTH)}${pick('year', '올린 해')}${picked ? '<button class="btn" data-do="clear">분류 풀기</button>' : ''}</div>
+    <div class="bar" style="gap:8px"><b>${d.total.toLocaleString()}개</b>
+      <select id="sort" aria-label="순서">${[['best', cc ? '쓰기 좋은 순' : '많이 터진 순'], ['new', '새로 찾은 순'], ['views', '조회수 순']].map(([v, t]) => `<option value="${v}" ${view.sort === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      ${d.has_key ? `<button class="btn" data-do="run" ${d.running || !n ? 'disabled' : ''}>${d.running ? '찾는 중…' : !left ? '오늘 찾기를 다 썼어요' : !n ? '맞는 검색어가 없어요' : `${aim ? `${esc(aim)}만 ` : ''}지금 찾기 (${n}번)`}</button>` : ''}
+      ${view.status === 'pick' && d.rows.length && d.hub_url ? `<button class="btn pri" data-do="send">이 화면의 ${d.rows.length}개를 허브로 보내기</button>` : ''}</div>
+    <p class="sub" style="margin:0 0 10px">${cc ? 'CC BY는 올린 사람이 고른 표시예요. 직접 찍은 영상인지 확인하고, 출처를 적어 쓰세요.' : '최근 1년, 4~20분 영상 중 구독자 수보다 많이 본 것이에요. 남의 영상이라 화면은 쓰지 않고 기획 참고로만 봐요.'}</p>
+    ${d.rows.length ? d.rows.map(row).join('') : `<p class="empty">${picked ? '고른 분류에 맞는 영상이 없어요.' : view.status === 'new' ? '아직 찾은 영상이 없어요.' : '여기에 해당하는 영상이 없어요.'}</p>`}
+    ${pages > 1 ? `<div class="bar" style="justify-content:center;margin-top:16px"><button class="btn" data-page="-1" ${page <= 1 ? 'disabled' : ''}>이전</button>${page} / ${pages}<button class="btn" data-page="1" ${page >= pages ? 'disabled' : ''}>다음</button></div>` : ''}
+    <details class="terms" ${termsOpen ? 'open' : ''}><summary>검색어 ${on}개 · 하루 ${d.daily[view.lane]}개씩 · 한 바퀴 약 ${Math.ceil(on / d.daily[view.lane])}일</summary>
+      <p><label><input type="checkbox" id="daily" ${d.daily_on ? 'checked' : ''}> 매일 아침 7시 30분에 자동으로 찾기</label></p>
+      <form class="bar" id="add" style="gap:8px"><input name="sector" list="secs" placeholder="분야" aria-label="분야" class="grow" required><datalist id="secs">${sectors.map((s) => `<option value="${esc(s)}">`).join('')}</datalist><input name="term" placeholder="추가할 검색어" aria-label="추가할 검색어" class="grow" required><button class="btn">추가</button></form>
+      ${sectors.map((s) => `<h3>${esc(s)}</h3>${terms.filter((t) => t.sector === s).map((t) =>
+        `<label title="${t.last_run_at ? `마지막 ${esc(t.last_run_at.slice(0, 10))} · ${t.last_found ?? 0}개` : '아직 안 찾음'}"><input type="checkbox" data-term="${t.id}" ${t.active ? 'checked' : ''}> ${esc(t.term)}</label>`).join('')}`).join('')}
+    </details>`
+}
+
+async function load(patch) {
+  Object.assign(view, patch)
+  const mine = ++turn
+  try {
+    const d = await api(`/api/vqn?${new URLSearchParams(view)}`)
+    if (mine !== turn) return // 그사이 다른 것을 골랐으면 버린다
+    data = d
+    draw()
+  } catch (e) {
+    if (mine !== turn) return
+    if (data) { draw(); toast(why(e)) } else $('#main').innerHTML = `<p class="empty">${esc(why(e))}<br><button class="btn" data-do="retry" style="margin-top:12px">다시 불러오기</button></p>`
+  }
+}
+const go = (patch) => load({ offset: 0, ...patch })
+
+const actions = {
+  clear: () => go(NONE),
+  retry: () => load(),
+  async run(b) {
+    b.disabled = true
+    b.textContent = '찾는 중…'
+    try {
+      const r = await api('/api/vqn/run', { lane: view.lane, sector: view.sector, country: view.country })
+      await load()
+      toast(`검색어 ${r.terms}개로 새 영상 ${r.added}개를 찾았어요${r.errors.length ? ` · 실패 ${r.errors.length}개` : ''}`)
+    } catch (e) { await load(); toast(why(e)) }
+  },
+  async send() {
+    const rows = data.rows
+    window.open(`${hubBase()}/#/radar/${code(rows.map((v) => ({
+      id: v.video_id, t: v.title, c: v.channel_title, ci: v.channel_id, p: (v.published_at ?? '').slice(0, 10), d: v.duration_sec, v: v.views, s: v.subscribers,
+      l: v.license === 'creativeCommon' ? 1 : 0, h: v.definition === 'hd' ? 1 : 0, k: v.keyword ?? '', g: v.sector, n: known(v.countries).length === 1 ? v.countries[0] : ''
+    })))}`, '_blank', 'noopener')
+    try { await api('/api/vqn/sent', { ids: rows.map((v) => v.video_id) }); await load() } catch (e) { toast(why(e)) }
+  }
+}
+
+$('#main').addEventListener('click', async (e) => {
+  const b = e.target.closest('button')
+  if (!b) return
+  if (b.dataset.do) return actions[b.dataset.do](b)
+  if (b.dataset.seg) {
+    const [key, v] = b.dataset.seg.split('|')
+    return go({ [key]: v, ...(key === 'lane' ? NONE : {}) })
+  }
+  if (b.dataset.page) { scrollTo(0, 0); return load({ offset: view.offset + b.dataset.page * data.page }) }
+  if (b.dataset.set) {
+    const [id, status] = b.dataset.set.split('|')
+    b.disabled = true
+    try {
+      await api('/api/vqn/status', { video_id: id, status })
+      data.rows = data.rows.filter((v) => v.video_id !== id)
+      data.total--
+      if (data.rows.length || !data.total) draw(); else go()
+      toast(status === 'pick' ? '담았어요' : status === 'skip' ? '제외했어요' : '되돌렸어요')
+    } catch (err) { b.disabled = false; toast(why(err)) }
+  }
+})
+$('#main').addEventListener('change', async (e) => {
+  const el = e.target
+  if (el.dataset.pick) return go({ [el.dataset.pick]: el.value })
+  if (el.id === 'sort') return go({ sort: el.value })
+  if (el.id === 'daily' || el.dataset.term) {
+    try {
+      if (el.dataset.term) {
+        await api(`/api/vqn/terms/${el.dataset.term}/toggle`, { on: el.checked })
+        const t = data.terms.find((x) => String(x.id) === el.dataset.term)
+        if (t) t.active = el.checked
+      } else data.daily_on = (await api('/api/vqn/daily', { on: el.checked })).daily_on
+    } catch (err) { el.checked = !el.checked; toast(why(err)) }
+  }
+})
+$('#main').addEventListener('submit', async (e) => {
+  e.preventDefault()
+  const f = new FormData(e.target)
+  try { await api('/api/vqn/terms', { lane: view.lane, sector: f.get('sector'), term: f.get('term') }); await load(); toast('검색어를 추가했어요') } catch (err) { toast(why(err)) }
+})
+$('#main').addEventListener('toggle', (e) => { if (e.target.matches('.terms')) termsOpen = e.target.open }, true)
+$('#gate form').addEventListener('submit', async (e) => {
+  e.preventDefault()
+  $('#gate-err').textContent = ''
+  try { await api('/api/login', { code: $('#code').value }); gate(false); load() } catch (err) { $('#gate-err').textContent = why(err) }
+})
+api('/api/session').then(({ ok }) => { gate(!ok); if (ok) load() }).catch(() => gate(true))
+</script>
+</body>
+</html>
