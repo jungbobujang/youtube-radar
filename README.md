@@ -437,8 +437,8 @@ logs/               수집 실패 로그·할당량 장부 (자동 생성 · git
 | `GET  /api/hot` | 💎 광산 › HOT 네 칸 (뜨는 주제·추천 채널·해외 광맥·휴면 광산) · 📥 브리핑 요약도 이걸 씁니다 |
 | `POST /api/hot/prospect` | 🔥 지금 탐사 (검색 1건당 100유닛) |
 | `POST /api/audition` | 🤖 예심 다시 돌리기 (`?dry=1` 이면 세어만 봄) |
-| `GET  /api/vqn` | 💎 광산 › VQN — 분야별 소재·CC BY 화면 (`lane`, `status`, `sector`, `sort`, `offset`) |
-| `POST /api/vqn/run` | 📺 지금 찾기 (검색어 5개 · 약 510유닛) |
+| `GET  /api/vqn` | 💎 광산 › VQN — 분야별 소재·CC BY 화면 (`lane`, `status`, `sort`, `offset`, 분류 `sector`·`country`·`content`·`shot`·`length`·`year`) |
+| `POST /api/vqn/run` | 📺 지금 찾기 (검색어 5개 · 약 510유닛, `sector`·`country` 로 좁히기) |
 | `POST /api/vqn/status` · `/api/vqn/sent` | 담기·제외 · 허브로 보냄 표시 |
 | `POST /api/vqn/terms` · `/api/vqn/terms/:id/toggle` | 검색어 추가 · 켜기/끄기 |
 | `GET  /api/groups` · `POST` · `PATCH /:id` · `DELETE /:id` | 채널 그룹 CRUD |
@@ -657,6 +657,10 @@ alter table public.yt_comments enable row level security; -- 정책 없음 = 서
 
 - 매일 07:30(한국 시간)에 소재 20개 + CC BY 10개를 오래 안 돌린 검색어부터 돌립니다.
   검색어 1개 = 약 102유닛. 숫자는 `vqn.js` 의 `VQN` 상수에서 고칩니다.
+- 찾은 영상에는 나라·내용·촬영 꼬리표가 저절로 붙습니다(`vqn-tags.js`). 제목·채널 이름·검색어·설명의
+  글자만 보므로 유닛을 쓰지 않고, 틀릴 수 있습니다. 규칙을 고치면 `TAG_VERSION` 을 올리세요 —
+  서버가 뜬 뒤 VQN 칸을 처음 열 때 예전 영상까지 다시 붙입니다. `cc_flags` 에 함께 두므로 SQL 은 필요 없습니다.
+- 분야·나라를 고르고 `지금 찾기` 를 누르면 거기에 맞는 검색어만 돌립니다.
 - `+ 채널 감시` 를 누른 채널은 기존 감시 목록의 `📺 VQN` 그룹으로 들어갑니다.
 - `📤 취재 허브로 보내기` 는 환경변수 `VQN_HUB_URL` 이 있을 때만 보입니다.
   담은 영상 정보를 주소의 `#` 뒤에 실어 새 창을 열 뿐, 토큰은 쓰지 않습니다.
