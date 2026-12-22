@@ -7,6 +7,7 @@
 // 기존 yt_videos 와 섞지 않고 yt_vqn_* 표를 따로 쓴다. 섞으면 배율·예심·브리핑에
 // VQN 검색 결과가 끼어들어 원래 보던 화면이 달라진다.
 // 표가 없으면(TODO-SQL.md 0-J) 갱도만 안내 화면으로 바뀌고 나머지는 그대로 돈다.
+const { timingSafeEqual } = require('crypto')
 const { TAG_VERSION, TAG_NAMES, tagsOf, tagValues, termCountries } = require('./vqn-tags')
 
 const VQN = {
@@ -115,7 +116,7 @@ function shapeVideo(item, subs, parseDuration) {
 
 function createVqn({
   app, supabase, requireAuth, ytGet, parseDuration, isQuotaError, sendYtError,
-  addUnitsToday, unitsToday, logFailure, readSettings, toggleSetting
+  addUnitsToday, unitsToday, logFailure, readSettings, toggleSetting, hubKey
 }) {
   let ready = false
   let running = false
@@ -330,7 +331,29 @@ function createVqn({
   }
   const laneOf = (v) => (v === 'cc' ? 'cc' : 'topic')
 
-  app.get('/api/vqn', requireAuth, async (req, res) => {
+  // 취재 허브(다른 주소의 정적 사이트)에서도 같은 목록을 본다. 접속 코드 대신 전용 열쇠를 쓰고,
+  // 이 열쇠로는 목록 보기와 담기·제외만 된다. 할당량을 쓰는 찾기와 설정은 레이더 안에서만 한다.
+  const hubUrl = process.env.VQN_HUB_URL || null
+  const hubOrigin = hubUrl && URL.canParse(hubUrl) ? new URL(hubUrl).origin : null
+  const byHub = (req) => {
+    const given = Buffer.from(String(req.get('x-vqn-key') ?? ''))
+    const want = Buffer.from(hubKey)
+    return !!hubOrigin && given.length === want.length && timingSafeEqual(given, want)
+  }
+  const requireAuthOrHub = (req, res, next) => (byHub(req) ? next() : requireAuth(req, res, next))
+
+  app.use('/api/vqn', (req, res, next) => {
+    if (!hubOrigin || req.get('origin') !== hubOrigin) return next()
+    res.set({ 'Access-Control-Allow-Origin': hubOrigin, Vary: 'Origin' })
+    if (req.method !== 'OPTIONS') return next()
+    res.set({
+      'Access-Control-Allow-Methods': 'GET, POST',
+      'Access-Control-Allow-Headers': 'content-type, x-vqn-key',
+      'Access-Control-Max-Age': '86400'
+    }).sendStatus(204)
+  })
+
+  app.get('/api/vqn', requireAuthOrHub, async (req, res) => {
     try {
       if (!(await tablesReady())) return res.json({ ready: false })
       const lane = laneOf(req.query.lane)
@@ -365,10 +388,9 @@ function createVqn({
         })),
         facets: countFacets(items, filters),
         run_terms: terms.data.filter((t) => t.lane === lane && t.active && termFits(t, filters)).length,
-        terms: terms.data,
+        ...(byHub(req) ? {} : { terms: terms.data, hub_url: hubUrl, hub_key: hubOrigin ? hubKey : null }),
         daily_on: (await readSettings()).vqnDailyOn,
-        daily: VQN.DAILY, manual: VQN.MANUAL, last: lastReport,
-        hub_url: process.env.VQN_HUB_URL || null
+        daily: VQN.DAILY, manual: VQN.MANUAL, last: lastReport
       })
     } catch (err) {
       res.status(500).json({ error: err.message })
@@ -383,7 +405,7 @@ function createVqn({
     res.json(report)
   }))
 
-  app.post('/api/vqn/status', requireAuth, wrap(async (req, res) => {
+  app.post('/api/vqn/status', requireAuthOrHub, wrap(async (req, res) => {
     const { video_id: id, status } = req.body ?? {}
     if (!id || !['new', 'pick', 'skip'].includes(status)) return res.status(400).json({ error: '입력을 확인해 주세요' })
     const { error } = await supabase.from('yt_vqn_videos').update({ status }).eq('video_id', id)

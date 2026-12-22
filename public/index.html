@@ -1967,8 +1967,8 @@ function vqnRow(v) {
   return videoRow(v, chips, {
     noMore: true, tools: tools + watch,
     metaExtra: `<div class="sub"><span>${[
-      v.countries?.[0] === '미확인' ? '' : `🌏 ${v.countries.map(esc).join('·')}`,
-      v.contents?.[0] === '미확인' ? '' : v.contents.map(esc).join(', '),
+      !v.countries?.length || v.countries[0] === '미확인' ? '' : `🌏 ${v.countries.map(esc).join('·')}`,
+      !v.contents?.length || v.contents[0] === '미확인' ? '' : v.contents.map(esc).join(', '),
       `${esc(v.sector)}${v.keyword ? ` › ${esc(v.keyword)}` : ''}`
     ].filter(Boolean).join(' &nbsp;|&nbsp; ')}</span></div>`
   })
@@ -1979,13 +1979,19 @@ function vqnHubLink(hubUrl, rows) {
   const list = rows.map((v) => ({
     id: v.video_id, t: v.title, c: v.channel_title, ci: v.channel_id, p: (v.published_at ?? '').slice(0, 10),
     d: v.duration_sec, v: v.views, s: v.subscribers, l: v.license === 'creativeCommon' ? 1 : 0,
-    h: v.definition === 'hd' ? 1 : 0, k: v.keyword ?? '', g: v.sector
+    h: v.definition === 'hd' ? 1 : 0, k: v.keyword ?? '', g: v.sector, n: v.countries?.length === 1 && v.countries[0] !== '미확인' ? v.countries[0] : ''
   }))
-  const bytes = new TextEncoder().encode(JSON.stringify(list))
+  return `${hubUrl.replace(/[/#]+$/, '')}/#/radar/${toCode(list)}`
+}
+
+// 허브에 이 레이더의 주소와 전용 열쇠를 알려 준다. 허브가 기기에 기억해 두고 같은 목록을 바로 읽는다.
+const vqnConnectLink = (d) => `${d.hub_url.replace(/[/#]+$/, '')}/#/youtube/connect/${toCode({ u: location.origin, k: d.hub_key })}`
+
+function toCode(value) {
+  const bytes = new TextEncoder().encode(JSON.stringify(value))
   let bin = ''
   for (const b of bytes) bin += String.fromCharCode(b)
-  const code = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-  return `${hubUrl.replace(/[/#]+$/, '')}/#/radar/${code}`
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 }
 
 async function renderVqn(panel) {
@@ -2032,6 +2038,8 @@ async function renderVqn(panel) {
         : `🔎 ${aim ? `${esc(aim)}만 ` : ''}지금 찾기 (${runN ? `약 ${fmt(runN * 102)}유닛` : '맞는 검색어 없음'})`}</button>
       ${vq.status === 'pick' && d.rows.length && d.hub_url
         ? '<button class="btn btn-sm" id="vq-send">📤 취재 허브로 보내기</button>' : ''}
+      ${d.hub_key ? `<a class="btn-ghost btn-sm" style="text-decoration:none" href="${esc(vqnConnectLink(d))}" target="_blank" rel="noopener noreferrer"
+        title="취재 허브의 유튜브 목록에서도 같은 영상을 봅니다">🔗 허브에서 보기</a>` : ''}
     </div>
     <p class="muted" style="margin:0 0 8px"><span data-count="${d.total}">${d.total}건</span> · ${cc
       ? 'CC BY 는 업로더가 고른 표시라, 직접 찍은 영상인지 확인한 뒤에 써야 해요.'
