@@ -108,7 +108,8 @@ function shapeVideo(item, subs) {
     duration_sec: parseDuration(item.contentDetails?.duration),
     definition: item.contentDetails?.definition ?? null,
     license: item.status?.license ?? null,
-    description: String(s.description ?? '').slice(0, 1500),
+    // 이모지 한가운데서 잘리면 반쪽 글자가 남아 DB 가 묶음 전체를 거절한다
+    description: String(s.description ?? '').slice(0, 1500).replace(/[\uD800-\uDBFF]$/, ''),
     views: Number(item.statistics?.viewCount ?? 0),
     subscribers: subs.get(s.channelId) ?? null,
     checked_at: new Date().toISOString()
