@@ -642,6 +642,58 @@
     .sk { min-height: 66px; }
     .sk-box:first-child { width: 92px !important; height: 52px !important; }
   }
+
+  /* ---------------------------------------------------------------- 정리판
+     기능은 그대로 두고, 늘 보이던 것 중 가끔 쓰는 것을 접는다. */
+  .title { font-size: 15.5px; }
+  .sub { font-size: 13px; color: var(--ink-soft); }
+  .sec { font-size: 15px; }
+  .bcard { padding: 16px 18px; margin-bottom: 16px; }
+  .bhead h3 { font-size: 16px; }
+  .go { font-size: 13.5px; }
+  .muted, .empty { color: #6f746a; }
+  .statusbar { background: none; border: none; padding: 0 2px; font-size: 13px; }
+  .statusbar summary { cursor: pointer; }
+  .statusbar details > div { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; padding: 8px 0 2px; }
+  .hit { font-size: 13px; font-weight: 700; color: var(--accent); white-space: nowrap; }
+  .hit-low { color: var(--ink-faint); font-weight: 500; }
+  .shaftnote { margin: 0 0 12px; font-size: 13.5px; color: var(--ink-soft); }
+  .fbox > summary { cursor: pointer; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface);
+    padding: 7px 13px; font-size: 13.5px; list-style: none; white-space: nowrap; }
+  .fbox > summary::-webkit-details-marker { display: none; }
+  .fbox[open] { flex: 1 0 100%; }
+  .fbox[open] > summary { display: inline-block; }
+  .fbox-in { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; padding: 12px;
+    border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+  .fbox .fstrip { flex-wrap: wrap; overflow: visible; }
+  .tsel { border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink-soft);
+    font-size: 12.5px; padding: 4px 8px; max-width: 150px; }
+  .mgrp { font-size: 17px; margin: 26px 0 10px; }
+  .panel-view .chip-g:not(.chip-g-on), .panel-view .fmt-ov,
+  .panel-view .sec-box .row [data-toggle], .panel-view .sec-box .row [data-del] { display: none; }
+  .rowdet .detm { flex: 1 1 100%; }
+  .rowdet .det-acts { flex-wrap: wrap; }
+  @media (min-width: 769px) {
+    .wrap { max-width: 1040px; }
+    .metrics { flex: 0 1 auto; min-width: 0; align-items: center; gap: 8px; }
+    .fbox { position: relative; }
+  }
+  @media (max-width: 1179px) { .btn .lbl, .det-acts .lbl { display: inline; } }
+  @media (max-width: 768px) {
+    .fbox > summary { min-height: 44px; display: inline-flex; align-items: center; }
+    .tsel { min-height: 44px; font-size: 14px; }
+    .row-v .tools { flex-wrap: nowrap; justify-content: flex-end; overflow: visible; }
+    .metrics { flex: 1 1 0%; width: auto; order: 0; flex-wrap: wrap; }
+    .metrics { align-items: center; } .shaft { padding: 7px 11px; }
+    .statusbar summary { min-height: 36px; padding-top: 7px; list-style: none; }
+    .sec-box > summary { min-height: 44px; }
+  }
+  @media (max-width: 640px) {
+    .title { font-size: 15px; } .sub { font-size: 12.5px; }
+    .filters { flex-wrap: wrap; }
+    .tools .btn-sm { font-size: 14px; }
+    .fbox { flex: none; }
+  }
 </style>
 </head>
 <body>
@@ -689,37 +741,48 @@ let digSubs = 'all'
 let digFormat = 'long' // 주력이 롱폼이라 기본값
 let showPicked = false // 담아 둔 영상을 목록에 포함할지 (기본 off)
 let pickLevel = 'all'  // 후보함 필터: all / 1(⭐) / 2(❤️)
+let pickView = 'mine'  // 후보함 칸: mine / auto / sensitive / kept
 let pickTarget = 'all' // 후보함 용도 필터: all / A~E / none
 
 const TARGETS = ['A', 'B', 'C', 'D', 'E']
 
 const SUB_OPTS = [['all', '구독자 전체'], ['small', '~5만'], ['mid', '5~30만'], ['large', '30만+']]
-const FMT_OPTS = [['long', '롱폼'], ['mid', '미드(1~3분)'], ['shorts', '쇼츠'], ['all', '형식 전체']]
+const FMT_OPTS = [['long', '롱폼'], ['mid', '미드(1~3분)'], ['shorts', '쇼츠'], ['all', '길이 전체']]
 
 // 필터는 한 덩어리로 묶는다. 좁은 화면에서는 이 덩어리만 가로로 스크롤되고
 // 건수·CSV 버튼은 제자리에 남는다.
-function filterBar(extra = '') {
+let filterOpen = false
+let vqOpen = false
+function filterBar(main = '', more = '') {
+  const n = [digFormat !== 'long', digGroup !== 'all', digSubs !== 'all', digPeriod !== 'all' && shaft === 'dig', showPicked]
+    .filter(Boolean).length
   return `
-    <div class="fstrip">
-    ${extra}
-    <div class="fmt" role="group" aria-label="형식">
-      ${FMT_OPTS.map(([v, t]) => `<button class="fmt-b ${digFormat === v ? 'fmt-on' : ''}" data-fmt="${v}">${t}</button>`).join('')}
-    </div>
-    <select id="f-group">
-      <option value="all">모든 그룹</option>
-      ${settings.groups.map((g) => `<option value="${esc(g.id)}" ${digGroup === g.id ? 'selected' : ''}>${esc(g.icon)} ${esc(g.name)}</option>`).join('')}
-    </select>
-    <select id="f-channel">
+    ${main}
+    <select id="f-channel" aria-label="채널">
       <option value="all">모든 채널</option>
       ${settings.channels.map((c) => `<option value="${esc(c.value)}" ${digChannel === c.value ? 'selected' : ''}>${c.dormant ? dormantMark(c.dormant) + ' ' : ''}${esc(c.label)}</option>`).join('')}
     </select>
-    <select id="f-subs">
-      ${SUB_OPTS.map(([v, t]) => `<option value="${v}" ${digSubs === v ? 'selected' : ''}>${t}</option>`).join('')}
-    </select>
-    </div>`
+    <details class="fbox" ${filterOpen ? 'open' : ''}>
+      <summary>필터${n ? ` <b>${n}</b>` : ''} ▾</summary>
+      <div class="fbox-in">
+        <div class="fmt" role="group" aria-label="길이">
+          ${FMT_OPTS.map(([v, t]) => `<button class="fmt-b ${digFormat === v ? 'fmt-on' : ''}" data-fmt="${v}">${t}</button>`).join('')}
+        </div>
+        <select id="f-group" aria-label="그룹">
+          <option value="all">모든 그룹</option>
+          ${settings.groups.map((g) => `<option value="${esc(g.id)}" ${digGroup === g.id ? 'selected' : ''}>${esc(g.icon)} ${esc(g.name)}</option>`).join('')}
+        </select>
+        <select id="f-subs" aria-label="구독자">
+          ${SUB_OPTS.map(([v, t]) => `<option value="${v}" ${digSubs === v ? 'selected' : ''}>${t}</option>`).join('')}
+        </select>
+        ${more}
+      </div>
+    </details>`
 }
 
 function wireFilters() {
+  const box = document.querySelector('.fbox')
+  if (box) box.ontoggle = () => { filterOpen = box.open }
   const bind = (id, fn) => { const el = $(id); if (el) el.onchange = (e) => { fn(e.target.value); render() } }
   bind('#f-sort', (v) => { digSort = v })
   bind('#f-period', (v) => { digPeriod = v })
@@ -838,7 +901,7 @@ function bumpPending(panel, delta) {
   if (!el) return
   const next = Math.max(0, Number(el.dataset.pending) + delta)
   el.dataset.pending = next
-  el.textContent = `검토 대기 ${next}건`
+  el.textContent = next
 }
 
 // 실패를 조용히 삼키지 않되 alert 로 막지도 않는다
@@ -913,16 +976,14 @@ function wireReset(panel) {
 
 // 모바일에서 1줄(썸네일+제목) / 2줄(지표+버튼)로 접히도록 지표·버튼을 .tools 로 묶는다.
 // 묶어 두지 않으면 폭이 좁아질 때 형제들이 제각각 줄바꿈해 썸네일만 한 줄을 차지한다.
-// 기본 노출은 [⭐] [💡 아이디어로] [⋯] 세 개뿐이다.
-// 🔎 관련·💬 댓글처럼 '한 건을 파고들 때만' 쓰는 것은 [⋯] 안쪽 상세 줄로 내렸다.
+// 기본 노출은 [⭐ 담기] [⋯] 뿐이다 (볼 것 목록은 [✕ 빼기]까지).
+// 💡 아이디어로·🔎 관련·💬 댓글처럼 '한 건을 파고들 때만' 쓰는 것은 [⋯] 안쪽 상세 줄로 내렸다.
 function videoRow(v, extra = '', opts = {}) {
   const star = opts.tools ?? `
-    <button class="star ${Number(v.pick_level ?? 0) >= 1 ? 'star-on' : ''}" data-star="${esc(v.video_id)}"
-            aria-label="후보로 담기" title="후보로 담기 (목록에서 빠집니다)">★</button>`
-  const idea = opts.idea ? ideaButton(v) : ''
+    <button class="btn-ghost btn-sm" data-star="${esc(v.video_id)}" title="후보함에 담기 (목록에서 빠집니다)">⭐ 담기</button>`
   // noMore — 추적 중·급상승처럼 지표를 안 붙이는 목록에는 펼칠 것이 없다
   const more = opts.noMore ? '' : moreButton(v)
-  const tools = opts.noTools ? '' : `${star}${idea}${more}`
+  const tools = opts.noTools ? '' : `${star}${more}`
   return `<div class="row row-v">
     <img class="thumb" loading="lazy" src="https://img.youtube.com/vi/${esc(v.video_id)}/mqdefault.jpg" alt="">
     <div class="meta">
@@ -954,21 +1015,23 @@ function relButton(v) {
     🔎<span class="lbl"> 관련</span></button>`
 }
 
-// [⋯] 로 펼치는 줄. 1열에서 뺀 지표와 기본 노출에서 뺀 동작이 함께 들어간다.
-// 💬 댓글은 원래 후보함에서만 쓰던 버튼이라 (수집이 1유닛씩 든다) 그 자리에서만 켠다.
+// [⋯] 로 펼치는 줄. 1열에서 뺀 지표와 동작이 모두 여기 있다 (없앤 것은 없다).
 function detailStrip(v, opts = {}) {
   const bits = [
-    `<span class="m" title="${reachTip(v)}">침투 ${v.reach == null ? '—' : v.reach.toFixed(2)}${gradeTag(v.grade?.reach)}</span>`,
+    v.multiple == null ? '' : multipleChip(v),
+    v.engage == null ? '' : engageChip(v),
+    `<span class="m" title="${reachTip(v)}">구독자의 ${v.reach == null ? '—' : `${v.reach.toFixed(1)}배`}${gradeTag(v.grade?.reach)}</span>`,
     evergreenChip(v),
     saturationChip(v),
     v.hot_engage ? '<span class="m m-hot">💬 진한반응</span>' : '',
     v.debate ? '<span class="m m-debate">🗣️ 토론형</span>' : '',
     trendChip(v)
   ].filter(Boolean).join('')
-  const acts = `${opts.noRel ? '' : relButton(v)}${opts.comments ? commentButton(v) : ''}`
+  const acts = `${opts.idea ? ideaButton(v) : ''}${opts.acts ?? ''}${opts.noRel ? '' : relButton(v)}${opts.comments ? commentButton(v) : ''}`
   return `<div class="rowdet hide" data-det="${esc(v.video_id)}">
     <span class="detm">${bits}</span>
     ${acts ? `<span class="det-acts">${acts}</span>` : ''}
+    ${opts.detExtra ?? ''}
   </div>`
 }
 
@@ -986,15 +1049,6 @@ function saturationChip(v) {
   if (v.saturation == null) return ''
   if (v.saturation === 0) return '<span class="m m-fresh">✅ 최근 재탕 없음</span>'
   if (v.saturation >= 2) return `<span class="m m-sat">⚠️ 최근 ${v.saturation}개 채널이 다룸</span>`
-  return ''
-}
-
-// 1열용 — 낱말을 떼고 ✅/⚠️ 만 남긴다. 뜻은 title 로 읽는다.
-// 목록을 훑을 때 필요한 건 '비었나 붐비나' 뿐이고, 몇 개인지는 [⋯] 에서 본다.
-function saturationMark(v) {
-  if (v.saturation == null) return ''
-  if (v.saturation === 0) return '<span class="m m-fresh" title="최근 이 주제를 다룬 채널이 없습니다">✅</span>'
-  if (v.saturation >= 2) return `<span class="m m-sat" title="최근 ${v.saturation}개 채널이 이 주제를 다뤘습니다">⚠️</span>`
   return ''
 }
 
@@ -1059,19 +1113,24 @@ function engageChip(v) {
     g ? ` · 지금 목록에서 ${GRADE_LABEL[g]}` : ''}">참여 ${(v.engage ?? 0).toFixed(1)}%${gradeTag(g)}</span>`
 }
 
-// 1열 — '이 영상을 볼까 말까' 를 정하는 데 필요한 것만 남긴다.
-//   배율(얼마나 터졌나) · 참여(사람이 반응했나) · 포화도(자리가 비었나) · 🅐(내 채널에 올릴 수 있나)
-// 침투·일평균·최근7일·토론형·진한반응·활력 상세는 [⋯] 상세 줄로 내렸다.
+// 1열 — '이 영상을 볼까 말까' 를 정하는 말 한마디(평소의 N배)와 🅐 만 남긴다.
+// 참여·포화도·침투·일평균 등은 [⋯] 상세 줄에 있다.
 // extra 는 .metrics 안쪽에 넣는다. 밖에 두면 .tools 의 min-content 가 커져
 // 옆 칸(제목)을 밀어내 0 으로 만든다 (768px 에서 실제로 그렇게 깨졌다).
 function metricBadges(v, extra = '') {
   return `<span class="metrics">
     ${extra}
     ${sensitiveMark(v)}
-    ${multipleChip(v)}
-    ${engageChip(v)}
-    ${saturationMark(v)}
+    ${hitText(v)}
   </span>`
+}
+
+// 숫자 여러 개 대신 말 한마디. 아주 큰 배수는 평소 값이 작아 부풀려진 경우가 많아 묶어 말한다.
+function hitText(v) {
+  const m = Number(v.multiple)
+  if (!m) return ''
+  const t = m >= 100 ? '평소의 100배 넘게' : m >= 10 ? `평소의 ${Math.round(m)}배` : `평소의 ${m.toFixed(1)}배`
+  return `<span class="hit ${m < 1.5 ? 'hit-low' : ''}" title="이 채널의 보통 조회수와 견준 값">${t}</span>`
 }
 
 // ---------------------------------------------------------------- CSV 내보내기
@@ -1369,15 +1428,16 @@ async function toggleComments(panel, videoId, title) {
 // ---------------------------------------------------------------- 후보 관리함
 
 // 용도 칩 A~E. 누르면 지정, 이미 켜진 것을 다시 누르면 미지정으로 돌린다.
+const targetName = (t) => {
+  const g = (settings.groups ?? []).find((x) => new RegExp(`^${t}[\\s.·:)-]`).test(x.name))
+  return g ? g.name : `용도 ${t}`
+}
 function targetChips(v) {
-  const cur = v.target_group ?? null
-  return `<span class="tchips">
-    ${cur ? '' : '<span class="m tchip-none">미지정</span>'}
-    ${TARGETS.map((t) => `
-      <button class="tchip ${cur === t ? 'tchip-on' : ''}"
-        data-target-set="${esc(v.video_id)}|${t}"
-        title="용도 ${t}${cur === t ? ' (다시 누르면 미지정)' : ''}">${t}</button>`).join('')}
-  </span>`
+  const cur = v.target_group ?? ''
+  return `<select class="tsel" data-target-pick="${esc(v.video_id)}" aria-label="어느 채널용">
+    <option value="">어디에 쓸까?</option>
+    ${TARGETS.map((t) => `<option value="${t}" ${cur === t ? 'selected' : ''}>${esc(targetName(t))}</option>`).join('')}
+  </select>`
 }
 
 // 개념 태그 — 제목에서 뽑은 낱말 대신 손으로 붙이는 주제어.
@@ -1402,16 +1462,17 @@ function conceptTags(v) {
 
 // 🤖 예심 통과 행의 버튼 — 승격은 내 후보로, 킵은 보류 칸으로, 제외는 다시 안 올라온다.
 // 킵 칸에서는 킵 대신 '대기로' 를 둔다 (잘못 눌렀을 때 되돌리는 길).
-function auditionTools(v, { inKept = false, keptOn = true } = {}) {
+function auditionTools(v) {
   return `
-    <button class="btn btn-sm" data-promote="${esc(v.video_id)}" title="내 후보로 올리기">⭐ 승격</button>
-    ${!keptOn ? '' : inKept
-      ? `<button class="btn-ghost btn-sm" data-unkeep="${esc(v.video_id)}"
-           title="검토 대기로 되돌리기">↩ 대기로</button>`
-      : `<button class="btn-ghost btn-sm" data-keep="${esc(v.video_id)}"
-           title="보류 — 킵 칸으로 옮깁니다 (나중에 다시 봅니다)">🤔 킵</button>`}
+    <button class="btn btn-sm" data-promote="${esc(v.video_id)}" title="내 후보로 올리기">⭐ 담기</button>
     <button class="btn-ghost btn-sm" data-drop="${esc(v.video_id)}"
-      title="예심에서 빼기 (다시 올라오지 않습니다)">✕ 제외</button>`
+      title="다시 올라오지 않습니다">✕ 빼기</button>`
+}
+function keepButton(v, { inKept = false, keptOn = true } = {}) {
+  if (!keptOn) return ''
+  return inKept
+    ? `<button class="btn-ghost btn-sm" data-unkeep="${esc(v.video_id)}">↩ 볼 것으로</button>`
+    : `<button class="btn-ghost btn-sm" data-keep="${esc(v.video_id)}">🤔 보류</button>`
 }
 
 // ⚠️🅐 — 교사 신분상 D 채널에 올리기 어려운 주제. 걸러 내지 않고 A 전용으로 표시만 한다.
@@ -1443,13 +1504,17 @@ function pickTools(v) {
 
 // 목록을 그린 뒤 공통 버튼(⭐ / 🔎 관련 / 아이디어로)을 붙인다
 // 행과 그 아래 붙은 관련주제 패널을 함께 접어 없앤다 (낙관적 업데이트)
+function rowOf(el) {
+  const det = el.closest('.rowdet')
+  return det ? det.previousElementSibling : el.closest('.row')
+}
+
 function dropRow(el) {
-  const row = el.closest('.row')
+  const row = rowOf(el)
   if (!row) return null
-  // 행 뒤에 붙는 패널(관련 주제·댓글)도 같이 접는다
   const panels = []
   for (let n = row.nextElementSibling; n; n = n.nextElementSibling) {
-    if (!n.classList.contains('relpanel') && !n.classList.contains('cmtpanel')) break
+    if (!['rowdet', 'relpanel', 'cmtpanel'].some((c) => n.classList.contains(c))) break
     panels.push(n)
   }
   const restore = { row, panels, display: row.style.display }
@@ -1486,7 +1551,7 @@ function wireConceptTags(panel, box) {
     const fresh = panel.querySelector(`[data-ctags="${CSS.escape(videoId)}"]`)
     wireConceptTags(panel, fresh)
 
-    const idea = fresh?.closest('.row')?.querySelector('.idea')
+    const idea = panel.querySelector(`.idea[data-vid="${CSS.escape(videoId)}"]`)
     if (idea) idea.dataset.tags = saved.join(',')
     if (keepFocus) fresh?.querySelector('.ctag-in')?.focus()
   }
@@ -1551,24 +1616,15 @@ function wireRows(panel) {
     }
   })
 
-  // 용도 칩 — 이미 켜진 것을 다시 누르면 미지정으로
-  panel.querySelectorAll('[data-target-set]').forEach((b) => {
-    b.onclick = async () => {
-      const [videoId, letter] = b.dataset.targetSet.split('|')
-      const on = b.classList.contains('tchip-on')
-      const value = on ? null : letter
-      const group = b.parentElement
-      group.querySelectorAll('.tchip').forEach((c) => c.classList.remove('tchip-on'))
-      if (!on) b.classList.add('tchip-on')
-      group.querySelector('.tchip-none')?.remove()
-
-      // 복사 버튼이 쓰는 값도 같이 맞춰 둔다
-      const idea = b.closest('.row')?.querySelector('.idea')
-      if (idea) idea.dataset.target = value ?? ''
-
+  // 용도 — 고르는 즉시 저장
+  panel.querySelectorAll('[data-target-pick]').forEach((s) => {
+    s.onchange = async () => {
+      const videoId = s.dataset.targetPick
+      const idea = panel.querySelector(`.idea[data-vid="${CSS.escape(videoId)}"]`)
+      if (idea) idea.dataset.target = s.value
       try {
         await api('/api/pick', {
-          method: 'POST', body: JSON.stringify({ video_id: videoId, target_group: value })
+          method: 'POST', body: JSON.stringify({ video_id: videoId, target_group: s.value || null })
         })
       } catch (e) { toast(panel, e.message); render() }
     }
@@ -1728,10 +1784,10 @@ function goTab(next, nextShaft) {
 // 급상승은 설정을 켠 사람만 쓰던 탭이라, 켜져 있을 때만 칩이 하나 더 붙는다.
 function shaftDefs() {
   return [
-    ['dig', '💎 묵은 검증', '게시 6개월~3년 중 배율이 터진 영상'],
-    ['fresh', '📡 신작', '감시 채널이 최근 30일에 올린 영상'],
-    ['hot', '🔥 HOT', '감시망 밖 트렌드 — 뜨는 주제·추천 채널·해외 광맥·휴면 광산'],
-    ['vqn', '📺 VQN', '분야별 터진 소재와 CC BY 화면 — 감시 채널과 따로 모읍니다'],
+    ['dig', '💎 묵은 검증', '올린 지 6개월에서 3년 된 영상 중 평소보다 크게 잘된 것'],
+    ['fresh', '📡 신작', '감시하는 채널이 최근 30일에 올린 영상'],
+    ['hot', '🔥 HOT', '아직 감시하지 않는 채널에서 찾은 것'],
+    ['vqn', '📺 VQN', '분야별로 찾은 소재와, 출처를 적으면 쓸 수 있는 화면'],
     ...(settings.trendingOn ? [['discover', '🔥 급상승', '유튜브 인기 급상승(mostPopular) 수집분']] : [])
   ]
 }
@@ -1740,7 +1796,24 @@ function shaftBar() {
   return `<div class="shafts" role="group" aria-label="갱도">
     ${shaftDefs().map(([k, t, tip]) => `<button class="shaft ${shaft === k ? 'shaft-on' : ''}"
       data-shaft="${k}" title="${esc(tip)}">${t}</button>`).join('')}
-  </div>`
+  </div>
+  <p class="shaftnote">${esc((shaftDefs().find(([k]) => k === shaft) ?? [])[2] ?? '')}</p>`
+}
+
+// 제목(h3.sec)마다 접이식 묶음으로 바꾼다. 요소를 옮기기만 해서 버튼 연결은 그대로 산다.
+const foldState = new Map()
+function foldSections(panel, openFirst = false) {
+  ;[...panel.querySelectorAll(':scope > h3.sec')].forEach((h, i) => {
+    const key = `${tab}/${shaft}/${i}`
+    const d = document.createElement('details')
+    d.className = 'sec-box'
+    d.innerHTML = `<summary>${h.innerHTML}</summary><div class="sec-body"></div>`
+    const body = d.lastElementChild
+    while (h.nextSibling && !h.nextSibling.matches?.('h3.sec, details, h2')) body.append(h.nextSibling)
+    d.open = foldState.get(key) ?? (openFirst && i === 0)
+    d.addEventListener('toggle', () => foldState.set(key, d.open))
+    h.replaceWith(d)
+  })
 }
 
 function wireShafts(panel) {
@@ -1763,20 +1836,15 @@ function briefWatch(rows) {
   const fresh = rows.filter((v) => v.starred_at && Date.now() - new Date(v.starred_at).getTime() < WEEK_MS)
   const pool = fresh.length ? fresh : rows
   return {
-    note: fresh.length ? '이번 주 담은 것 중 배율 상위' : '이번 주 담은 게 없어 후보함 전체 상위',
+    note: fresh.length ? '이번 주에 담은 것' : '이번 주에 담은 것이 없어 전체에서 골랐어요',
     rows: [...pool].sort((a, b) => (Number(b.multiple) || 0) - (Number(a.multiple) || 0)).slice(0, 3)
   }
 }
 
 function briefHotLines(h) {
   const seen = h.last_prospect_at ? day(h.last_prospect_at) : '아직 없음'
-  return `
-    🔥 지금 뜨는 주제 <b>${fmt(h.trending?.length ?? 0)}건</b>
-      <span class="muted">최근 90일 · 배율·침투 상위</span><br>
-    📺 추천 채널 <b>${fmt(h.channels?.length ?? 0)}개</b> ·
-      🌍 해외 광맥 <b>${fmt(h.global?.length ?? 0)}건</b><br>
-    💀 휴면 광산 <b>${fmt(h.dormant?.length ?? 0)}개</b> ·
-      마지막 탐사 <b>${esc(seen)}</b>`
+  return `뜨는 주제 <b>${fmt(h.trending?.length ?? 0)}건</b> · 추천 채널 <b>${fmt(h.channels?.length ?? 0)}곳</b> ·
+    해외 <b>${fmt(h.global?.length ?? 0)}건</b> <span class="muted">(${esc(seen)}에 찾음)</span>`
 }
 
 // ---------------------------------------------------------------- 📡 신작 걸러내기
@@ -1950,7 +2018,7 @@ const VQ_FLAG = {
 function vqnRow(v) {
   const cc = v.license === 'creativeCommon'
   const chips = [
-    v.reach != null ? `<span class="m" title="조회수 ÷ 구독자 수">침투 x${ratio(v.reach)}</span>` : '',
+    v.reach != null ? `<span class="hit" title="조회수 ÷ 구독자 수">구독자의 ${ratio(v.reach)}배</span>` : '',
     cc ? '<span class="m m-fresh">CC BY</span>' : '',
     ...(cc ? (v.cc_flags ?? []).map((f) => VQ_FLAG[f] ? `<span class="m ${VQ_FLAG[f][0]}">${VQ_FLAG[f][1]}</span>` : '') : []),
     v.sent_at ? '<span class="m">📤 보냄</span>' : ''
@@ -1964,8 +2032,8 @@ function vqnRow(v) {
     ? '<span class="muted">감시 중</span>'
     : `<button class="btn-ghost btn-sm" data-vwatch="${esc(v.channel_id)}" data-label="${esc(v.channel_title)}"
          title="이 채널의 신작·과거 영상도 모읍니다">+ 채널 감시</button>`
-  return videoRow(v, chips, {
-    noMore: true, tools: tools + watch,
+  return videoRow(v, `<span class="metrics">${chips}</span>`, {
+    tools, acts: watch, noRel: true,
     metaExtra: `<div class="sub"><span>${[
       !v.countries?.length || v.countries[0] === '미확인' ? '' : `🌏 ${v.countries.map(esc).join('·')}`,
       !v.contents?.length || v.contents[0] === '미확인' ? '' : v.contents.map(esc).join(', '),
@@ -2022,24 +2090,24 @@ async function renderVqn(panel) {
       <div class="fmt">${seg('status', [['new', '새로 찾음'], ['pick', '⭐ 담은 것'], ['skip', '제외']])}</div>
     </div>
     <div class="filters" style="flex-wrap:wrap">
-      ${vqnPick('sector', '모든 분야', d.facets.sector)}
+      <select id="vq-sort">${[['best', cc ? '쓰기 좋은 순' : '많이 터진 순'], ['new', '새로 찾은 순'], ['views', '조회수 순']]
+        .map(([v, t]) => `<option value="${v}" ${vq.sort === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      ${vq.status === 'pick' && d.rows.length && d.hub_url
+        ? '<button class="btn btn-sm" id="vq-send">📤 취재 허브로 보내기</button>' : ''}
+      <details class="fbox" ${vqOpen ? 'open' : ''}><summary>필터·찾기${picked ? ' <b>켜짐</b>' : ''} ▾</summary><div class="fbox-in">
+${vqnPick('sector', '모든 분야', d.facets.sector)}
       ${vqnPick('country', '모든 나라', d.facets.country)}
       ${vqnPick('content', '모든 내용', d.facets.content)}
       ${cc ? vqnPick('shot', '모든 촬영', d.facets.shot) : ''}
       ${vqnPick('length', '모든 길이', d.facets.length, { names: VQ_LENGTH, byName: true })}
       ${vqnPick('year', '올린 해', d.facets.year, { byName: true })}
       ${picked ? '<button class="btn-ghost btn-sm" id="vq-clear">✕ 분류 풀기</button>' : ''}
-    </div>
-    <div class="filters" style="flex-wrap:wrap">
-      <select id="vq-sort">${[['best', cc ? '쓰기 좋은 순' : '많이 터진 순'], ['new', '새로 찾은 순'], ['views', '조회수 순']]
-        .map(([v, t]) => `<option value="${v}" ${vq.sort === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
       <button class="btn-ghost btn-sm" id="vq-run" title="${runN ? `오래 안 돌린 검색어 ${runN}개를 바로 돌립니다` : '여기에 맞는 검색어가 없어요. 아래 검색어 칸에서 추가해 주세요'}"
         ${d.running || !runN ? 'disabled' : ''}>${d.running ? '찾는 중…'
         : `🔎 ${aim ? `${esc(aim)}만 ` : ''}지금 찾기 (${runN ? `약 ${fmt(runN * 102)}유닛` : '맞는 검색어 없음'})`}</button>
-      ${vq.status === 'pick' && d.rows.length && d.hub_url
-        ? '<button class="btn btn-sm" id="vq-send">📤 취재 허브로 보내기</button>' : ''}
       ${d.hub_key ? `<a class="btn-ghost btn-sm" style="text-decoration:none" href="${esc(vqnConnectLink(d))}" target="_blank" rel="noopener noreferrer"
         title="취재 허브의 유튜브 목록에서도 같은 영상을 봅니다">🔗 허브에서 보기</a>` : ''}
+      </div></details>
     </div>
     <p class="muted" style="margin:0 0 8px"><span data-count="${d.total}">${d.total}건</span> · ${cc
       ? 'CC BY 는 업로더가 고른 표시라, 직접 찍은 영상인지 확인한 뒤에 써야 해요.'
@@ -2075,6 +2143,9 @@ async function renderVqn(panel) {
     }
   })
   panel.querySelectorAll('[data-vqf]').forEach((s) => { s.onchange = () => go({ [s.dataset.vqf]: s.value }) })
+  wireRows(panel) // [⋯] 상세 줄
+  const vbox = panel.querySelector('.fbox')
+  vbox.ontoggle = () => { vqOpen = vbox.open }
   if (picked) $('#vq-clear').onclick = () => go(VQ_NONE)
   $('#vq-sort').onchange = (e) => go({ sort: e.target.value })
   panel.querySelectorAll('[data-vpage]').forEach((b) => {
@@ -2087,8 +2158,8 @@ async function renderVqn(panel) {
       try {
         await post('/api/vqn/status', { video_id: id, status })
         const row = b.closest('.row')
-        panel.querySelectorAll('.relpanel, .cmtpanel').forEach((p) => {
-          if ((p.dataset.panel ?? p.dataset.cpanel) === id) p.remove()
+        panel.querySelectorAll('.rowdet, .relpanel, .cmtpanel').forEach((p) => {
+          if ((p.dataset.panel ?? p.dataset.cpanel ?? p.dataset.det) === id) p.remove()
         })
         row.remove()
         d.rows = d.rows.filter((v) => v.video_id !== id)
@@ -2143,9 +2214,45 @@ async function renderVqn(panel) {
   }
 }
 
+// 관리 화면의 접이식 묶음을 네 갈래로 모은다. 채널을 끄거나 지우는 단추는 [고치기]를 눌러야 나온다.
+let manageEdit = false
+function groupManage(panel) {
+  const kinds = [
+    ['기록', /주간 리포트|추적 중|최근 수집/],
+    ['자동으로 모으기', /급상승 수집|주간 탐사|자동 탐사|하루 사용량/],
+    ['걸러내기', /키워드|카테고리|관심없음/]
+  ]
+  const box = { 채널: [], '자동으로 모으기': [], 걸러내기: [], 기록: [] }
+  panel.querySelectorAll(':scope > details').forEach((d) => {
+    const t = d.querySelector('summary').textContent
+    box[kinds.find(([, re]) => re.test(t))?.[0] ?? '채널'].push(d)
+  })
+  panel.classList.toggle('panel-view', !manageEdit)
+  for (const [name, list] of Object.entries(box)) {
+    const h = document.createElement('h2')
+    h.className = 'mgrp'
+    h.textContent = name
+    if (name === '채널') {
+      const b = document.createElement('button')
+      b.className = `btn-ghost btn-sm ${manageEdit ? 'fmt-on' : ''}`
+      b.style.marginLeft = '10px'
+      b.textContent = manageEdit ? '다 고쳤어요' : '✏️ 고치기'
+      b.onclick = () => {
+        manageEdit = !manageEdit
+        panel.classList.toggle('panel-view', !manageEdit)
+        b.textContent = manageEdit ? '다 고쳤어요' : '✏️ 고치기'
+        b.classList.toggle('fmt-on', manageEdit)
+      }
+      h.append(b)
+    }
+    panel.append(h, ...list)
+  }
+}
+
 async function render() {
   const panel = $('#panel')
   panel.innerHTML = skeleton()
+  panel.classList.remove('panel-view')
   // 급상승을 끄면 그 갱도가 사라진다. 거기 서 있었다면 기본 갱도로 데려온다
   // (없는 갱도에 남아 있으면 아무 분기에도 안 걸려 관리 화면이 튀어나온다).
   if (tab === 'mine' && !shaftDefs().some(([k]) => k === shaft)) shaft = 'dig'
@@ -2169,20 +2276,18 @@ async function render() {
         ${pending.length ? `
           <div class="bcard">
             <div class="bhead">
-              <h3>🤖 예심 통과 <span class="muted">검토 대기 ${fmt(pending.length)}건</span></h3>
-              <button class="go" data-go="picks">전체 보기 →</button>
+              <h3>오늘 볼 영상 <span class="muted">${fmt(pending.length)}개 기다리는 중</span></h3>
+              <button class="go" data-go="picks-auto">전체 보기 →</button>
             </div>
             ${pending.slice(0, BRIEF_ROWS).map((v) => videoRow(
-                v, metricBadges(v), { tools: auditionTools(v, { keptOn }), idea: true }
+                v, metricBadges(v), { tools: auditionTools(v), acts: keepButton(v, { keptOn }), idea: true }
               )).join('')}
-            ${pending.length > BRIEF_ROWS ? `<p class="muted" style="margin:10px 0 0">
-              나머지 ${fmt(pending.length - BRIEF_ROWS)}건은 후보함에서 이어서 봅니다.</p>` : ''}
           </div>` : ''}
 
         ${watch.rows.length ? `
           <div class="bcard">
             <div class="bhead">
-              <h3>⭐ 이번 주 주목 <span class="muted">${esc(watch.note)}</span></h3>
+              <h3>⭐ 내가 담은 영상 <span class="muted">${esc(watch.note)}</span></h3>
               <button class="go" data-go="picks">전체 보기 →</button>
             </div>
             ${watch.rows.map((v) => videoRow(
@@ -2193,17 +2298,26 @@ async function render() {
         ${hotOn ? `
           <div class="bcard">
             <div class="bhead">
-              <h3>🔥 HOT 최근 탐사</h3>
+              <h3>🔥 새로 찾은 채널과 주제</h3>
               <button class="go" data-go="hot">전체 보기 →</button>
             </div>
             <p class="blines">${briefHotLines(hot)}</p>
           </div>` : ''}
 
-        ${pending.length || watch.rows.length || hotOn ? '' : '<p class="quiet">오늘은 조용해요 ✅</p>'}
+        ${!picks || !hot ? `<div class="bcard" role="alert"><div class="bhead" style="margin:0">
+            <h3>${!picks && !hot ? '목록' : !picks ? '후보함' : 'HOT 목록'}을 불러오지 못했어요</h3>
+            <button class="go" data-retry>다시 불러오기</button></div></div>` : ''}
+        ${pending.length || watch.rows.length || hotOn || !picks || !hot ? '' : '<p class="quiet">오늘은 새로 볼 것이 없어요 ✅</p>'}
       `
       panel.querySelectorAll('[data-go]').forEach((b) => {
-        b.onclick = () => (b.dataset.go === 'hot' ? goTab('mine', 'hot') : goTab(b.dataset.go))
+        b.onclick = () => {
+          if (b.dataset.go === 'hot') return goTab('mine', 'hot')
+          pickView = b.dataset.go === 'picks-auto' ? 'auto' : 'mine'
+          goTab('picks')
+        }
       })
+      const again = panel.querySelector('[data-retry]')
+      if (again) again.onclick = () => render()
       wireRows(panel)
       return
     }
@@ -2215,17 +2329,17 @@ async function render() {
         <div class="filters">
           ${filterBar(`
             <select id="f-sort">
-              ${[['dig', '발굴점수순'], ['reach', '침투력순'], ['engage', '참여율순'],
-                 ['multiple', '배율순'], ['velocity', '최근 속도순']]
+              ${[['dig', '추천순'], ['multiple', '평소보다 잘된 순'], ['reach', '구독자보다 많이 본 순'],
+                 ['engage', '반응 많은 순'], ['velocity', '요즘 많이 보는 순']]
                 .map(([v, t]) => `<option value="${v}" ${digSort === v ? 'selected' : ''}>${t}</option>`).join('')}
-            </select>
-            <select id="f-period">
+            </select>`, `
+            <select id="f-period" aria-label="올린 때">
               ${[['all', '전체 (6개월~3년)'], ['6m-1y', '6개월~1년'], ['1y-2y', '1~2년'], ['2y+', '2년 이상']]
                 .map(([v, t]) => `<option value="${v}" ${digPeriod === v ? 'selected' : ''}>${t}</option>`).join('')}
-            </select>`)}
+            </select>
+            ${pickedToggle()}
+            <button class="btn-ghost btn-sm" id="csv" ${rows.length ? '' : 'disabled'}>⬇️ CSV</button>`)}
           <span class="muted" data-count="${rows.length}">${rows.length}건</span>
-          ${pickedToggle()}
-          <button class="btn-ghost btn-sm" id="csv" ${rows.length ? '' : 'disabled'}>⬇️ CSV</button>
         </div>
         ${rows.length ? rows.map((v) => videoRow(v, metricBadges(v), { idea: true })).join('')
           : emptyWithReset(
@@ -2247,77 +2361,56 @@ async function render() {
         rows, auto = [], sensitive = [], kept = [],
         summary, ready, concept_ready: conceptReady, kept_ready: keptOn = false
       } = await api(`/api/picks?level=${pickLevel}&target=${pickTarget}`)
-      const chip = (val, label, n) => `<button class="btn-ghost btn-sm ${pickTarget === val ? 'fmt-on' : ''}"
-        data-ptarget="${val}">${label}${n == null ? '' : ` ${n}`}</button>`
+      const views = [['mine', '⭐ 내 후보', summary.total], ['auto', '볼 것', auto.length],
+        ['sensitive', '민감한 주제', sensitive.length], ['kept', '보류', kept.length]]
+        .filter(([k, , n]) => k === 'mine' || k === 'auto' || n)
+      if (!views.some(([k]) => k === pickView)) pickView = 'mine'
+      const opt = (v, cur, t) => `<option value="${v}" ${cur === v ? 'selected' : ''}>${esc(t)}</option>`
+      const queue = { auto, sensitive, kept }[pickView]
 
       panel.innerHTML = `
         ${ready ? '' : `<div class="notice">후보함 컬럼이 아직 없어 옛 즐겨찾기를 그대로 보여주는 중입니다.
           <b>TODO-SQL.md</b> 의 SQL 을 실행하면 ⭐/❤️ 와 용도 태그가 켜집니다.</div>`}
-
-        <h3 class="sec">🤖 예심 통과 <span class="muted">(검토 대기)</span>
-          <span class="muted" data-pending="${auto.length}">검토 대기 ${auto.length}건</span></h3>
-        ${auto.length
-          ? auto.map((v) => videoRow(
-              v,
-              metricBadges(v),
-              { tools: auditionTools(v, { keptOn }), idea: true }
-            )).join('')
-          : '<p class="muted" style="margin:0 0 10px">대기 중인 예심 통과분이 없어요. 수집이 끝날 때마다 자동으로 채워집니다.</p>'}
-
-        ${sensitive.length ? `
-          <h3 class="sec">🅐 전용 후보 <span class="muted">민감 주제 · ${sensitive.length}건</span></h3>
-          <p class="muted" style="margin:0 0 8px">
-            정치·갈등·종교처럼 D 채널에 올리기 어려운 주제입니다. 담으면 용도가 <b>A</b> 로 잡힙니다.
-          </p>
-          ${sensitive.map((v) => videoRow(
-            v,
-            metricBadges(v, sensitiveBadge(v)),
-            { tools: auditionTools(v, { keptOn }), idea: true }
-          )).join('')}` : ''}
-
-        ${kept.length ? `
-          <h3 class="sec">🤔 킵 <span class="muted">(다시 볼 것) · ${kept.length}건</span></h3>
-          ${kept.map((v) => videoRow(
-            v,
-            metricBadges(v, sensitiveBadge(v)),
-            { tools: auditionTools(v, { inKept: true, keptOn }), idea: true }
-          )).join('')}` : ''}
-
-        <h3 class="sec">⭐ 내 후보</h3>
-        <div class="filters">
-          <div class="fstrip">
-            ${[['all', '전체'], ['1', '⭐ 후보'], ['2', '❤️ 확정']].map(([v, t]) =>
-              `<button class="btn-ghost btn-sm ${pickLevel === v ? 'fmt-on' : ''}" data-plevel="${v}">${t}</button>`).join('')}
-          </div>
-          <span class="muted" data-count="${rows.length}">${rows.length}건</span>
+        <div class="shafts" role="group" aria-label="후보함 칸">
+          ${views.map(([k, t, n]) => `<button class="shaft ${pickView === k ? 'shaft-on' : ''}" data-pview="${k}">${t}&nbsp;<span ${k === pickView && queue ? `data-pending="${n}"` : ''}>${n}</span></button>`).join('')}
         </div>
-        <div class="filters">
-          <div class="fstrip">
-            ${chip('all', '용도 전체', summary.total)}
-            ${TARGETS.map((t) => chip(t, t, summary.by_target[t])).join('')}
-            ${chip('none', '미지정', summary.by_target.none)}
+        ${queue ? `
+          <p class="shaftnote">${{
+            auto: '레이더가 먼저 골라 둔 영상이에요. 담거나 빼면 목록에서 사라져요.',
+            sensitive: '정치·갈등·종교처럼 조심할 주제예요. 담으면 용도가 A로 잡혀요.',
+            kept: '나중에 다시 보려고 미뤄 둔 영상이에요.'
+          }[pickView]}</p>
+          ${queue.length
+            ? queue.map((v) => videoRow(v, metricBadges(v, pickView === 'auto' ? '' : sensitiveBadge(v)), {
+                tools: auditionTools(v), acts: keepButton(v, { inKept: pickView === 'kept', keptOn }), idea: true
+              })).join('')
+            : stateBox('다 봤어요', '다음 수집이 끝나면 새로 채워져요.')}` : `
+          <div class="filters">
+            <select id="p-level" aria-label="단계">
+              ${opt('all', pickLevel, '후보와 확정 모두')}${opt('1', pickLevel, `⭐ 후보 ${summary.candidate}`)}${opt('2', pickLevel, `❤️ 확정 ${summary.confirmed}`)}
+            </select>
+            <select id="p-target" aria-label="용도">
+              ${opt('all', pickTarget, '용도 전체')}
+              ${TARGETS.map((t) => opt(t, pickTarget, `${targetName(t)} (${summary.by_target[t]})`)).join('')}
+              ${opt('none', pickTarget, `아직 안 정함 (${summary.by_target.none})`)}
+            </select>
+            <span class="muted" data-count="${rows.length}">${rows.length}건</span>
           </div>
-        </div>
-        <p class="muted" style="margin:0 0 8px">
-          ⭐ 후보 ${fmt(summary.candidate)} · ❤️ 확정 ${fmt(summary.confirmed)}
-        </p>
-        ${rows.length
-          ? rows.map((v) => videoRow(
-              v,
-              metricBadges(v, targetChips(v)),
-              {
-                tools: pickTools(v), idea: true, comments: true,
-                metaExtra: conceptReady ? conceptTags(v) : ''
-              }
-            )).join('')
-          : stateBox('여기 담긴 영상이 없어요', '💎 광산에서 ★ 을 누르면 이리로 옵니다.')}
+          ${rows.length
+            ? rows.map((v) => {
+                const tags = conceptReady ? conceptTags(v) : ''
+                return videoRow(v, metricBadges(v, targetChips(v)), {
+                  tools: pickTools(v), idea: true, comments: true,
+                  [tagList(v).length ? 'metaExtra' : 'detExtra']: tags
+                })
+              }).join('')
+            : stateBox('여기 담긴 영상이 없어요', '💎 광산에서 ★ 을 누르면 이리로 옵니다.')}`}
       `
-      panel.querySelectorAll('[data-plevel]').forEach((b) => {
-        b.onclick = () => { pickLevel = b.dataset.plevel; render() }
+      panel.querySelectorAll('[data-pview]').forEach((b) => {
+        b.onclick = () => { pickView = b.dataset.pview; render() }
       })
-      panel.querySelectorAll('[data-ptarget]').forEach((b) => {
-        b.onclick = () => { pickTarget = b.dataset.ptarget; render() }
-      })
+      if ($('#p-level')) $('#p-level').onchange = (e) => { pickLevel = e.target.value; render() }
+      if ($('#p-target')) $('#p-target').onchange = (e) => { pickTarget = e.target.value; render() }
       wireRows(panel)
       return
     }
@@ -2326,18 +2419,17 @@ async function render() {
       const rows = await api(`/api/fresh?${filterQuery()}`)
       const sieve = freshSieve(rows)
       const noise = [
-        sieve.hiddenLow ? `Low 등급 ${fmt(sieve.hiddenLow)}건 숨김` : '',
+        sieve.hiddenLow ? `평소보다 덜 본 영상 ${fmt(sieve.hiddenLow)}건 숨김` : '',
         sieve.folded ? `채널당 ${FRESH_PER_CHANNEL}건 초과 ${fmt(sieve.folded)}건 접힘` : ''
       ].filter(Boolean).join(' · ')
 
       panel.innerHTML = `
         ${shaftBar()}
-        <div class="filters">${filterBar(signalToggle())}
+        <div class="filters">${filterBar(signalToggle(), pickedToggle())}
           <span class="muted" data-count="${rows.length}">${rows.length}건</span>
-          ${pickedToggle()}
         </div>
         ${freshSignalOnly && noise
-          ? `<p class="muted" style="margin:0 0 10px">🔇 ${noise} — 다 보려면 위 <b>전부</b>를 누르세요.</p>`
+          ? `<p class="muted" style="margin:0 0 10px">${noise} · 다 보려면 위 <b>전부</b>를 누르세요.</p>`
           : ''}
         ${sieve.html || (rows.length
           ? stateBox('신호로 볼 만한 신작이 없어요',
@@ -2368,26 +2460,22 @@ async function render() {
         </div>
         <p class="err" id="hot-err"></p>
 
-        <h3 class="sec">🔥 지금 뜨는 주제 <span class="muted">최근 90일 · 배율·침투 상위 · 할당량 0</span></h3>
+        <h3 class="sec">🔥 지금 뜨는 주제 <span class="muted">${h.trending.length}건 · 최근 90일</span></h3>
         ${h.trending.length
           ? h.trending.map((v) => videoRow(v, metricBadges(v), { idea: true })).join('')
           : '<p class="empty">최근 90일에 배율이 뜬 영상이 아직 없어요.</p>'}
 
-        <h3 class="sec">📺 추천 채널 <span class="muted">감시망 밖 · 반복해서 광맥이 나온 채널</span></h3>
+        <h3 class="sec">📺 추천 채널 <span class="muted">${h.channels.length}곳 · 잘된 영상이 여러 번 나온 곳</span></h3>
         <p class="muted" style="margin:0 0 8px">
-          국내 채널은 광맥 1개로도 올라오고, 🌍 해외 채널은 탐사 누적으로
-          <b>광맥 ${h.global_promote ?? 2}개 이상</b> 걸려야 올라옵니다.
-          채널 추적은 여기서만 시작합니다.
+          여기서 고른 채널만 감시 목록에 들어갑니다.
         </p>
         ${h.channels.length
           ? h.channels.map(hotChannelRow).join('')
           : '<p class="empty">탐사로 걸린 새 채널이 없어요. [🔥 지금 탐사]를 눌러 보세요.</p>'}
 
-        <h3 class="sec">🌍 해외 광맥
-          <span class="muted">${h.pairs.map((p) => esc(p.en)).join(' · ')}</span></h3>
+        <h3 class="sec">🌍 해외에서 잘된 영상 <span class="muted">${h.global.length}건</span></h3>
         <p class="muted" style="margin:0 0 8px">
-          여기는 <b>영상 단위</b>로만 봅니다 — ⭐ 로 담고 💡 로 아이디어를 수확하세요.
-          같은 채널이 ${h.global_promote ?? 2}번 걸리면 위 [📺 추천 채널]로 올라옵니다.
+          제목은 원문 그대로입니다. 마음에 들면 ⭐ 로 담으세요.
         </p>
         ${h.global.length
           ? h.global.map((v) => videoRow(
@@ -2395,8 +2483,7 @@ async function render() {
             )).join('')
           : '<p class="empty">해외 탐사 결과가 아직 없어요.</p>'}
 
-        <h3 class="sec">💀 휴면 광산
-          <span class="muted">멈춘 채널의 검증된 과거</span></h3>
+        <h3 class="sec">💀 멈춘 채널의 옛 히트작 <span class="muted">${h.dormant?.length ?? 0}곳</span></h3>
         <p class="muted" style="margin:0 0 8px">
           마지막 업로드가 <b>${h.dormant_rule?.min_days ?? 90}일</b> 넘게 없는데 히트작
           (조회수가 구독자의 ${h.dormant_rule?.hit_reach ?? 3}배 이상 또는
@@ -2413,6 +2500,7 @@ async function render() {
           : '<p class="empty">아직 걸린 휴면 채널이 없어요. [🔥 지금 탐사]를 돌리면 판정합니다.</p>'}
       `
 
+      foldSections(panel, true)
       wireShafts(panel)
       wireRows(panel)
       wirePickedToggle()
@@ -2587,7 +2675,8 @@ async function render() {
       ${lazySection('weekly', '📊 주간 리포트', '지난 7일 요약 · 펼칠 때만 계산')}
       ${lazySection('tracking', '📈 추적 중', '수집된 영상의 조회수 증가 추이')}
 
-      <div class="notice">
+      <h3 class="sec">⚡ 하루 사용량 설명</h3>
+      <div>
         <b>API 할당량</b> — YouTube Data API는 하루 10,000 유닛입니다.
         채널 수집은 <b>업로드 재생목록 방식</b>이라 채널당 회당 <b>2~3유닛</b>만 씁니다
         (재생목록 1 + 상세 1, 최초 1회만 채널조회 1).
@@ -2597,7 +2686,7 @@ async function render() {
         관심/제외 키워드·카테고리·그룹은 추가 호출 없이 분류에만 쓰여 할당량과 무관합니다.
       </div>
 
-      <h3 class="sec">📁 채널 그룹</h3>
+      <h3 class="sec">📁 그룹 이름 고치기</h3>
       <div class="gm">
         ${(settings.groups ?? []).map((g) => `
           <span class="kw">
@@ -2641,7 +2730,7 @@ async function render() {
       </p>
       <p class="err" id="prospect-err"></p>
 
-      <h3 class="sec">🔍 수집 대상 <span class="muted">(할당량 소모)</span></h3>
+      <h3 class="sec">➕ 채널·검색어 추가</h3>
       <div class="form">
         <select id="w-type">
           <option value="keyword">키워드 검색</option>
@@ -2729,11 +2818,14 @@ async function render() {
       </div>
       <p class="muted">아무것도 선택하지 않으면 급상승 전체를 봅니다.</p>
 
-      <p class="muted" style="margin-top:14px">
+      <h3 class="sec">🕘 최근 수집 결과</h3>
+      <p class="muted">
         ${lastRun ? `최근 수집 ${new Date(lastRun.at).toLocaleString('ko-KR')} · 급상승 ${lastRun.trending}건 · 감시 ${lastRun.watches}건${lastRun.errors?.length ? ` · 오류 ${lastRun.errors.length}건` : ''}${lastRun.aborted === 'quota' ? ' · <b>할당량 초과로 중단 (다음 주기에 재시도)</b>' : ''}` : '아직 수집 기록이 없어요.'}
       </p>
     `
 
+    foldSections(panel)
+    groupManage(panel)
     wireLazy(panel)
 
     const add = async (type, value) => {
@@ -2929,7 +3021,12 @@ async function refreshStatus() {
           { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
       : '없음'
 
-    el.innerHTML = `
+    const open = el.querySelector('details')?.open
+    const trouble = s.last_run?.aborted === 'quota' ? '사용량이 다 차서 멈췄어요'
+      : s.last_run?.errors ? `모으다가 오류 ${s.last_run.errors}건이 났어요` : pct >= 90 ? '오늘 사용량이 거의 찼어요' : ''
+    el.innerHTML = `<details ${open ? 'open' : ''}><summary>${s.collecting
+      ? '<span class="st-live">지금 모으는 중이에요</span>' : `<b>${esc(at)}</b>에 모았어요`}
+      · 영상 ${fmt(s.total_videos)}개${trouble ? ` · <span class="st-danger"><b>${trouble}</b></span>` : ''} <span class="muted" style="text-decoration:underline">자세히</span></summary><div>
       <span class="st">${s.collecting
         ? '<span class="dot"></span><span class="st-live">수집 중...</span>'
         : `⏱ 마지막 수집 <b>${esc(at)}</b>`}</span>
@@ -2947,7 +3044,7 @@ async function refreshStatus() {
              <b>할당량 초과로 중단</b> · 태평양 자정(한국 오후 4~5시경) 리셋 후 재시도</span>` : ''}
       ${s.last_run?.errors
         ? `<span class="st st-warn"><b>최근 수집 오류 ${s.last_run.errors}건</b></span>` : ''}
-    `
+    </div></details>`
     clearTimeout(statusTimer)
     statusTimer = setTimeout(refreshStatus, s.collecting ? 5000 : 60000)
   } catch {
@@ -2977,6 +3074,7 @@ function renderTabs() {
 $('#home').onclick = () => {
   tab = 'brief'
   shaft = 'dig'
+  pickView = 'mine'
   freshSignalOnly = true
   digSort = 'dig'
   digGroup = 'all'; digChannel = 'all'; digSubs = 'all'
