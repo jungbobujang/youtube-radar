@@ -1,0 +1,328 @@
+// ---------------------------------------------------------------- 📺 VQN 갱도
+//
+// 감시 채널과 무관하게, 분야별 검색어를 매일 조금씩 돌려 두 가지를 모은다.
+//   소재(topic) — 최근 1년 안에 구독자 수보다 많이 본 영상 → 무엇이 통했나
+//   화면(cc)    — 크리에이티브 커먼즈(CC BY) 표시가 있는 영상 → 실제로 쓸 수 있을지 검토할 후보
+//
+// 기존 yt_videos 와 섞지 않고 yt_vqn_* 표를 따로 쓴다. 섞으면 배율·예심·브리핑에
+// VQN 검색 결과가 끼어들어 원래 보던 화면이 달라진다.
+// 표가 없으면(TODO-SQL.md 0-J) 갱도만 안내 화면으로 바뀌고 나머지는 그대로 돈다.
+const VQN = {
+  CRON: '30 7 * * *',       // 07:30 KST. 할당량이 리셋되기 전(16~17시), 정규 수집 2회가 모두 끝난 뒤다
+  DAILY: { topic: 20, cc: 10 }, // 하루에 돌릴 검색어 수 (1건당 약 101유닛)
+  MANUAL: 5,                // '지금 찾기' 한 번에 돌릴 검색어 수
+  AUTO_STOP: 8000,          // 자동은 오늘 사용량이 여기 닿으면 멈춘다 (한도 10,000)
+  MANUAL_STOP: 9500,
+  TOPIC_DAYS: 365,          // 소재 검색 기간
+  CC_AFTER: '2025-01-01',   // CC BY 검색 시작 날짜
+  OUTLIER_REACH: 1,         // 조회수 ÷ 구독자
+  OUTLIER_VIEWS: 50000,     // 구독자를 모를 때
+  PAGE: 60
+}
+
+// 연예·먹방과 국내 정당 정치는 VQN 이 다루지 않는다. 제목에 있으면 소재로 담지 않는다.
+const EXCLUDE_RE = /직캠|뮤직비디오|\bM\/?V\b|예고편|티저|ASMR|먹방|mukbang|민주당|국민의힘|조국혁신당|개혁신당|여당|야당|탄핵/i
+
+// CC BY 표시는 업로더가 고르는 것이라 남의 영상일 수도 있다. 제목·설명으로 단서만 뽑는다.
+const CC_FLAGS = [
+  ['self', 30, /(직접 촬영|촬영\s*:|shot (on|by|with)|filmed (on|by|with)|gopro|\bdji\b|osmo|walk(ing)? tour|walk ?through|4k walk|\bpov\b|산책|걷기)/i],
+  ['orig', 25, /(download|다운로드|raw footage|stock footage|b-?roll|royalty.?free|pexels|pixabay|vimeo\.com|drive\.google|dropbox)/i],
+  ['news', -40, /(\b(KBS|MBC|SBS|YTN|JTBC|MBN|CNN|BBC|NHK|CNBC|Reuters|AFP|Bloomberg|news)\b|채널A|연합뉴스|뉴스|방송|다큐)/i],
+  ['reup', -50, /(재업|re-?upload|source\s*:|출처\s*:|credits? to|not my (video|footage)|do not own|copyright disclaimer|fair use|compilation|모음)/i]
+]
+
+function ccSignals(v) {
+  const text = `${v.title} ${v.channel_title ?? ''} ${v.description ?? ''}`
+  const hit = CC_FLAGS.filter(([, , re]) => re.test(text))
+  let score = hit.reduce((a, [, n]) => a + n, 0)
+  if (v.duration_sec >= 180) score += 10
+  if (v.duration_sec != null && v.duration_sec < 60) score -= 15
+  return { flags: hit.map(([k]) => k), score }
+}
+
+const isOutlier = (v) => (v.subscribers
+  ? v.views / v.subscribers >= VQN.OUTLIER_REACH
+  : v.views >= VQN.OUTLIER_VIEWS)
+
+function shapeVideo(item, subs, parseDuration) {
+  const s = item.snippet ?? {}
+  const v = {
+    video_id: item.id,
+    title: s.title ?? '(제목 없음)',
+    channel_id: s.channelId ?? null,
+    channel_title: s.channelTitle ?? null,
+    published_at: s.publishedAt ?? null,
+    duration_sec: parseDuration(item.contentDetails?.duration),
+    definition: item.contentDetails?.definition ?? null,
+    license: item.status?.license ?? null,
+    description: String(s.description ?? '').slice(0, 1500),
+    views: Number(item.statistics?.viewCount ?? 0),
+    subscribers: subs.get(s.channelId) ?? null,
+    checked_at: new Date().toISOString()
+  }
+  v.reach = v.subscribers ? Math.round((v.views / v.subscribers) * 100) / 100 : null
+  const c = ccSignals(v)
+  v.cc_flags = c.flags
+  v.cc_score = c.score
+  return v
+}
+
+function createVqn({
+  app, supabase, requireAuth, ytGet, parseDuration, isQuotaError, sendYtError,
+  addUnitsToday, unitsToday, logFailure, readSettings, toggleSetting
+}) {
+  let ready = false
+  let running = false
+  let lastReport = null
+
+  // 없다는 답은 기억하지 않는다. SQL 을 실행하면 재시작 없이 바로 켜져야 한다.
+  async function tablesReady() {
+    if (ready) return true
+    const [a, b] = await Promise.all([
+      supabase.from('yt_vqn_terms').select('id').limit(1),
+      supabase.from('yt_vqn_videos').select('video_id').limit(1)
+    ])
+    if (a.error || b.error) return false
+    ready = true
+    return true
+  }
+
+  async function nextTerms(lane, limit) {
+    const { data, error } = await supabase
+      .from('yt_vqn_terms').select('*').eq('lane', lane).eq('active', true)
+      .order('last_run_at', { ascending: true, nullsFirst: true })
+      .order('id', { ascending: true })
+      .limit(limit)
+    if (error) throw error
+    return data ?? []
+  }
+
+  async function subscribersOf(ids, spend) {
+    const out = new Map()
+    for (let i = 0; i < ids.length; i += 50) {
+      const data = await ytGet('channels', { part: 'statistics', id: ids.slice(i, i + 50).join(',') })
+      spend(1)
+      for (const c of data.items ?? []) {
+        if (!c.statistics?.hiddenSubscriberCount) out.set(c.id, Number(c.statistics?.subscriberCount ?? 0))
+      }
+    }
+    return out
+  }
+
+  // 새 영상만 분야·검색어를 적는다. 이미 있던 영상은 숫자만 고쳐
+  // 사람이 누른 담기·제외와 처음 찾은 분야를 지킨다.
+  async function save(videos, term) {
+    if (videos.length === 0) return 0
+    const mark = term.lane === 'topic' ? { in_topic: true } : {}
+    const { data: old, error: readErr } = await supabase
+      .from('yt_vqn_videos').select('video_id').in('video_id', videos.map((v) => v.video_id))
+    if (readErr) throw readErr
+    const known = new Set((old ?? []).map((r) => r.video_id))
+
+    const fresh = videos.filter((v) => !known.has(v.video_id)).map((v) => ({
+      ...v, ...mark, sector: term.sector, keyword: term.keyword || null, term: term.term
+    }))
+    const seen = videos.filter((v) => known.has(v.video_id)).map((v) => ({ ...v, ...mark }))
+    if (fresh.length) {
+      const { error } = await supabase.from('yt_vqn_videos')
+        .upsert(fresh, { onConflict: 'video_id', ignoreDuplicates: true })
+      if (error) throw error
+    }
+    if (seen.length) {
+      const { error } = await supabase.from('yt_vqn_videos').upsert(seen, { onConflict: 'video_id' })
+      if (error) throw error
+    }
+    return fresh.length
+  }
+
+  async function runTerm(term, spend) {
+    const params = { part: 'id', type: 'video', maxResults: 50, q: term.term }
+    if (term.region) params.regionCode = term.region
+    if (term.lang) params.relevanceLanguage = term.lang
+    if (term.lane === 'cc') {
+      Object.assign(params, {
+        videoLicense: 'creativeCommon', videoDefinition: 'high', order: 'relevance',
+        publishedAfter: `${VQN.CC_AFTER}T00:00:00Z`
+      })
+    } else {
+      // 조회수순은 쇼츠가 덮어 버린다. 4~20분으로 좁혀 100유닛을 롱폼에만 쓴다.
+      Object.assign(params, {
+        order: 'viewCount', videoDuration: 'medium',
+        publishedAfter: new Date(Date.now() - VQN.TOPIC_DAYS * 864e5).toISOString()
+      })
+    }
+
+    const found = await ytGet('search', params)
+    spend(100)
+    const ids = [...new Set((found.items ?? []).map((i) => i.id?.videoId).filter(Boolean))]
+    if (ids.length === 0) return { found: 0, added: 0 }
+
+    const detail = await ytGet('videos', {
+      part: 'snippet,statistics,contentDetails,status', id: ids.join(',')
+    })
+    spend(1)
+    const items = detail.items ?? []
+    const subs = await subscribersOf(
+      [...new Set(items.map((i) => i.snippet?.channelId).filter(Boolean))], spend)
+
+    let videos = items.map((i) => shapeVideo(i, subs, parseDuration))
+    videos = term.lane === 'cc'
+      ? videos.filter((v) => v.license === 'creativeCommon') // 검색 결과를 믿지 않고 한 번 더 확인
+      : videos.filter((v) => isOutlier(v) && !EXCLUDE_RE.test(v.title))
+    return { found: videos.length, added: await save(videos, term) }
+  }
+
+  async function run(counts, { stop }) {
+    if (running) return null
+    running = true
+    const report = { at: new Date().toISOString(), units: 0, terms: 0, found: 0, added: 0, errors: [] }
+    const spend = (n) => { report.units += n; addUnitsToday(n, 'vqn') }
+    try {
+      const jobs = []
+      for (const lane of ['topic', 'cc']) {
+        if (counts[lane]) jobs.push(...await nextTerms(lane, counts[lane]))
+      }
+      const base = await unitsToday()
+      for (const term of jobs) {
+        if (base + report.units + 102 > stop) { report.stopped = 'budget'; break }
+        const mark = { last_run_at: new Date().toISOString() }
+        try {
+          const r = await runTerm(term, spend)
+          report.terms += 1
+          report.found += r.found
+          report.added += r.added
+          mark.last_found = r.found
+        } catch (err) {
+          logFailure(`vqn:${term.term}`, err)
+          report.errors.push(`${term.term}: ${err.message}`)
+          if (isQuotaError(err)) { report.aborted = 'quota'; break }
+        }
+        // 실패한 검색어도 뒤로 보낸다. 안 그러면 맨 앞에서 매일 같은 실패를 반복한다.
+        const { error } = await supabase.from('yt_vqn_terms').update(mark).eq('id', term.id)
+        if (error) throw error
+      }
+    } finally {
+      running = false
+    }
+    lastReport = report
+    console.log('[vqn] 완료', JSON.stringify(report))
+    return report
+  }
+
+  async function daily() {
+    if (!(await tablesReady())) return console.log('[vqn] 표가 없어 건너뜁니다 (TODO-SQL.md 0-J)')
+    if (!(await readSettings()).vqnDailyOn) return console.log('[vqn] 매일 찾기가 꺼져 있습니다')
+    await run(VQN.DAILY, { stop: VQN.AUTO_STOP })
+  }
+
+  // ---- 화면용 API
+
+  const wrap = (fn) => async (req, res) => {
+    try {
+      if (!(await tablesReady())) return res.status(503).json({ error: 'TODO-SQL.md 0-J 의 SQL 을 먼저 실행해 주세요', setup: true })
+      await fn(req, res)
+    } catch (err) {
+      sendYtError(res, err)
+    }
+  }
+  const laneOf = (v) => (v === 'cc' ? 'cc' : 'topic')
+
+  app.get('/api/vqn', requireAuth, async (req, res) => {
+    try {
+      if (!(await tablesReady())) return res.json({ ready: false })
+      const lane = laneOf(req.query.lane)
+      const status = ['new', 'pick', 'skip'].includes(req.query.status) ? req.query.status : 'new'
+      const offset = Math.max(0, Number.parseInt(req.query.offset, 10) || 0)
+
+      let q = supabase.from('yt_vqn_videos').select('*', { count: 'exact' }).eq('status', status)
+      q = lane === 'cc' ? q.eq('license', 'creativeCommon') : q.eq('in_topic', true)
+      if (req.query.sector) q = q.eq('sector', String(req.query.sector))
+      if (req.query.sort === 'new') q = q.order('first_seen_at', { ascending: false })
+      else if (req.query.sort === 'views') q = q.order('views', { ascending: false })
+      else q = q.order(lane === 'cc' ? 'cc_score' : 'reach', { ascending: false, nullsFirst: false })
+      q = q.order('video_id').range(offset, offset + VQN.PAGE - 1)
+
+      const [list, terms, watched] = await Promise.all([
+        q,
+        supabase.from('yt_vqn_terms').select('*').order('id'),
+        supabase.from('yt_watches').select('value').eq('type', 'channel')
+      ])
+      for (const r of [list, terms, watched]) if (r.error) throw r.error
+      const watching = new Set(watched.data.map((w) => w.value))
+
+      res.json({
+        ready: true, running, lane, status, total: list.count ?? 0, page: VQN.PAGE,
+        rows: list.data.map(({ description, ...v }) => ({ ...v, watching: watching.has(v.channel_id) })),
+        terms: terms.data,
+        daily_on: (await readSettings()).vqnDailyOn,
+        daily: VQN.DAILY, manual: VQN.MANUAL, last: lastReport,
+        hub_url: process.env.VQN_HUB_URL || null
+      })
+    } catch (err) {
+      res.status(500).json({ error: err.message })
+    }
+  })
+
+  app.post('/api/vqn/run', requireAuth, wrap(async (req, res) => {
+    const report = await run({ [laneOf(req.body?.lane)]: VQN.MANUAL }, { stop: VQN.MANUAL_STOP })
+    if (!report) return res.status(409).json({ error: '이미 찾는 중이에요. 잠시 뒤 다시 열어 주세요' })
+    if (report.aborted === 'quota' && !report.terms) return res.status(429).json({ error: '오늘 할당량이 바닥났어요. 한국 시간 오후 4~5시쯤 다시 채워져요' })
+    res.json(report)
+  }))
+
+  app.post('/api/vqn/status', requireAuth, wrap(async (req, res) => {
+    const { video_id: id, status } = req.body ?? {}
+    if (!id || !['new', 'pick', 'skip'].includes(status)) return res.status(400).json({ error: '입력을 확인해 주세요' })
+    const { error } = await supabase.from('yt_vqn_videos').update({ status }).eq('video_id', id)
+    if (error) throw error
+    res.json({ ok: true })
+  }))
+
+  app.post('/api/vqn/sent', requireAuth, wrap(async (req, res) => {
+    const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).slice(0, VQN.PAGE)
+    const { error } = await supabase.from('yt_vqn_videos')
+      .update({ sent_at: new Date().toISOString() }).in('video_id', ids)
+    if (error) throw error
+    res.json({ ok: true })
+  }))
+
+  app.post('/api/vqn/terms', requireAuth, wrap(async (req, res) => {
+    const term = String(req.body?.term ?? '').trim().slice(0, 100)
+    const sector = String(req.body?.sector ?? '').trim().slice(0, 40)
+    if (!term || !sector) return res.status(400).json({ error: '분야와 검색어를 적어 주세요' })
+    const lane = laneOf(req.body?.lane)
+    const ko = /[가-힣]/.test(term)
+    const { data, error } = await supabase.from('yt_vqn_terms')
+      .insert({ lane, sector, term, keyword: '', region: ko ? 'KR' : '', lang: ko ? 'ko' : '' })
+      .select().single()
+    if (error?.code === '23505') return res.status(400).json({ error: '이미 있는 검색어예요' })
+    if (error) throw error
+    res.json(data)
+  }))
+
+  app.post('/api/vqn/terms/:id/toggle', requireAuth, wrap(async (req, res) => {
+    const { error } = await supabase.from('yt_vqn_terms')
+      .update({ active: !!req.body?.on }).eq('id', req.params.id)
+    if (error) throw error
+    res.json({ ok: true })
+  }))
+
+  app.post('/api/settings/vqn-daily', requireAuth, async (req, res) => {
+    try {
+      res.json(await toggleSetting('vqnDaily', req.body?.on))
+    } catch (err) {
+      res.status(500).json({ error: err.message })
+    }
+  })
+
+  // 상태바 '예상' 에 더할 하루치 (구독자 조회 1유닛 포함해 검색어당 102)
+  async function estimate() {
+    if (!(await tablesReady())) return 0
+    const counts = await Promise.all(['topic', 'cc'].map((l) => nextTerms(l, VQN.DAILY[l])))
+    return counts.reduce((a, t) => a + t.length, 0) * 102
+  }
+
+  return { daily, run, estimate, tablesReady }
+}
+
+module.exports = { createVqn, VQN, ccSignals, isOutlier, EXCLUDE_RE }

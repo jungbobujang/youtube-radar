@@ -1731,6 +1731,7 @@ function shaftDefs() {
     ['dig', '💎 묵은 검증', '게시 6개월~3년 중 배율이 터진 영상'],
     ['fresh', '📡 신작', '감시 채널이 최근 30일에 올린 영상'],
     ['hot', '🔥 HOT', '감시망 밖 트렌드 — 뜨는 주제·추천 채널·해외 광맥·휴면 광산'],
+    ['vqn', '📺 VQN', '분야별 터진 소재와 CC BY 화면 — 감시 채널과 따로 모읍니다'],
     ...(settings.trendingOn ? [['discover', '🔥 급상승', '유튜브 인기 급상승(mostPopular) 수집분']] : [])
   ]
 }
@@ -1923,6 +1924,185 @@ function wireLazy(panel) {
 
 // (브리핑에 있던 '상태 한 줄'은 없앴다 — 탭 위 전역 상태바가 같은 값을
 //  더 자세히, 모든 탭에서 보여 준다. 같은 화면에 두 번 적을 이유가 없다.)
+
+// ---------------------------------------------------------------- 📺 VQN 갱도
+
+const vq = { lane: 'topic', status: 'new', sector: '', sort: 'best', offset: 0 }
+const VQ_FLAG = {
+  self: ['m-fresh', '🎥 직접 촬영 단서'], orig: ['m-fresh', '⬇️ 원본 링크 단서'],
+  news: ['m-sat', '📺 방송 이름'], reup: ['m-sat', '♻️ 재업로드 의심']
+}
+
+function vqnRow(v) {
+  const cc = v.license === 'creativeCommon'
+  const chips = [
+    v.reach != null ? `<span class="m" title="조회수 ÷ 구독자 수">침투 x${ratio(v.reach)}</span>` : '',
+    cc ? '<span class="m m-fresh">CC BY</span>' : '',
+    ...(cc ? (v.cc_flags ?? []).map((f) => VQ_FLAG[f] ? `<span class="m ${VQ_FLAG[f][0]}">${VQ_FLAG[f][1]}</span>` : '') : []),
+    v.sent_at ? '<span class="m">📤 보냄</span>' : ''
+  ].join('')
+  const id = esc(v.video_id)
+  const btn = (to, label) => `<button class="btn-ghost btn-sm" data-vst="${id}|${to}">${label}</button>`
+  const tools = v.status === 'new'
+    ? `<button class="btn btn-sm" data-vst="${id}|pick">⭐ 담기</button>${btn('skip', '✕ 제외')}`
+    : btn('new', '↩ 되돌리기')
+  const watch = v.watching
+    ? '<span class="muted">감시 중</span>'
+    : `<button class="btn-ghost btn-sm" data-vwatch="${esc(v.channel_id)}" data-label="${esc(v.channel_title)}"
+         title="이 채널의 신작·과거 영상도 모읍니다">+ 채널 감시</button>`
+  return videoRow(v, chips, {
+    noMore: true, tools: tools + watch,
+    metaExtra: `<div class="sub"><span>${esc(v.sector)}${v.keyword ? ` › ${esc(v.keyword)}` : ''}</span></div>`
+  })
+}
+
+// 허브로는 주소의 # 뒤에 실어 보낸다. # 뒤는 서버로 전송되지 않아 토큰도, 새 API 도 필요 없다.
+function vqnHubLink(hubUrl, rows) {
+  const list = rows.map((v) => ({
+    id: v.video_id, t: v.title, c: v.channel_title, ci: v.channel_id, p: (v.published_at ?? '').slice(0, 10),
+    d: v.duration_sec, v: v.views, s: v.subscribers, l: v.license === 'creativeCommon' ? 1 : 0,
+    h: v.definition === 'hd' ? 1 : 0, k: v.keyword ?? '', g: v.sector
+  }))
+  const bytes = new TextEncoder().encode(JSON.stringify(list))
+  let bin = ''
+  for (const b of bytes) bin += String.fromCharCode(b)
+  const code = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+  return `${hubUrl.replace(/[/#]+$/, '')}/#/radar/${code}`
+}
+
+async function renderVqn(panel) {
+  const q = new URLSearchParams(vq)
+  const d = await api(`/api/vqn?${q}`)
+  if (!d.ready) {
+    panel.innerHTML = `${shaftBar()}${stateBox('아직 준비 전이에요',
+      'Supabase SQL Editor 에서 TODO-SQL.md 0-J 의 SQL 을 한 번 실행하면 바로 켜집니다.')}`
+    return wireShafts(panel)
+  }
+  const cc = d.lane === 'cc'
+  const terms = d.terms.filter((t) => t.lane === d.lane)
+  const sectors = [...new Set(terms.map((t) => t.sector))]
+  const on = terms.filter((t) => t.active)
+  const seg = (key, defs) => defs.map(([v, t]) =>
+    `<button class="fmt-b ${vq[key] === v ? 'fmt-on' : ''}" data-vq="${key}|${v}">${t}</button>`).join('')
+  const pages = Math.ceil(d.total / d.page)
+  const page = Math.floor(vq.offset / d.page) + 1
+
+  panel.innerHTML = `
+    ${shaftBar()}
+    <div class="filters" style="flex-wrap:wrap">
+      <div class="fmt">${seg('lane', [['topic', '🔥 소재'], ['cc', '🎬 CC BY 화면']])}</div>
+      <div class="fmt">${seg('status', [['new', '새로 찾음'], ['pick', '⭐ 담은 것'], ['skip', '제외']])}</div>
+    </div>
+    <div class="filters" style="flex-wrap:wrap">
+      <select id="vq-sector"><option value="">모든 분야</option>${sectors.map((s) =>
+        `<option ${vq.sector === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
+      <select id="vq-sort">${[['best', cc ? '쓰기 좋은 순' : '많이 터진 순'], ['new', '새로 찾은 순'], ['views', '조회수 순']]
+        .map(([v, t]) => `<option value="${v}" ${vq.sort === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <button class="btn-ghost btn-sm" id="vq-run" title="오래 안 돌린 검색어 ${d.manual}개를 바로 돌립니다" ${d.running ? 'disabled' : ''}>${d.running ? '찾는 중…'
+        : `🔎 지금 찾기 (약 ${fmt(d.manual * 102)}유닛)`}</button>
+      ${vq.status === 'pick' && d.rows.length && d.hub_url
+        ? '<button class="btn btn-sm" id="vq-send">📤 취재 허브로 보내기</button>' : ''}
+    </div>
+    <p class="muted" style="margin:0 0 8px"><span data-count="${d.total}">${d.total}건</span> · ${cc
+      ? 'CC BY 는 업로더가 고른 표시라, 직접 찍은 영상인지 확인한 뒤에 써야 해요.'
+      : '최근 1년, 4~20분 영상 중 구독자 수보다 많이 본 것. 남의 영상이라 기획 참고로만 봅니다.'}</p>
+    ${d.rows.length ? d.rows.map(vqnRow).join('') : `<p class="empty">${vq.status === 'new'
+      ? '아직 찾은 영상이 없어요. 매일 아침 7시 30분에 돌고, [지금 찾기]로 바로 돌릴 수도 있어요.'
+      : '여기에 해당하는 영상이 없어요.'}</p>`}
+    ${pages > 1 ? `<div class="filters" style="margin-top:12px">
+      <button class="btn-ghost btn-sm" data-vpage="-1" ${page <= 1 ? 'disabled' : ''}>← 이전</button>
+      <span class="muted">${page} / ${pages}</span>
+      <button class="btn-ghost btn-sm" data-vpage="1" ${page >= pages ? 'disabled' : ''}>다음 →</button></div>` : ''}
+    <details style="margin-top:18px">
+      <summary>검색어 ${on.length}개 · 하루 ${d.daily[d.lane]}개씩 · 한 바퀴 약 ${Math.ceil(on.length / d.daily[d.lane])}일</summary>
+      <label class="cat"><input type="checkbox" id="vq-daily" ${d.daily_on ? 'checked' : ''}> 매일 아침 자동으로 찾기 (소재·CC BY 모두)</label>
+      <div class="form">
+        <input id="vq-tsec" list="vq-secs" placeholder="분야">
+        <datalist id="vq-secs">${sectors.map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
+        <input id="vq-term" placeholder="추가할 검색어">
+        <button class="btn btn-sm" id="vq-add">추가</button>
+      </div>
+      ${sectors.map((s) => `<p style="margin:10px 0 4px"><b>${esc(s)}</b></p>${terms.filter((t) => t.sector === s).map((t) =>
+        `<label class="cat" style="display:inline-flex;margin-right:12px" title="${t.last_run_at ? `마지막 ${day(t.last_run_at)} · ${t.last_found ?? 0}건` : '아직 안 돌림'}">
+          <input type="checkbox" data-vterm="${t.id}" ${t.active ? 'checked' : ''}> ${esc(t.term)}</label>`).join('')}`).join('')}
+    </details>`
+
+  wireShafts(panel)
+  const go = (patch) => { Object.assign(vq, { offset: 0 }, patch); render() }
+  const post = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body) })
+  panel.querySelectorAll('[data-vq]').forEach((b) => {
+    b.onclick = () => {
+      const [k, v] = b.dataset.vq.split('|')
+      go({ [k]: v, ...(k === 'lane' ? { sector: '' } : {}) })
+    }
+  })
+  $('#vq-sector').onchange = (e) => go({ sector: e.target.value })
+  $('#vq-sort').onchange = (e) => go({ sort: e.target.value })
+  panel.querySelectorAll('[data-vpage]').forEach((b) => {
+    b.onclick = () => { window.scrollTo({ top: 0 }); go({ offset: vq.offset + Number(b.dataset.vpage) * d.page }) }
+  })
+  panel.querySelectorAll('[data-vst]').forEach((b) => {
+    b.onclick = async () => {
+      const [id, status] = b.dataset.vst.split('|')
+      b.disabled = true
+      try {
+        await post('/api/vqn/status', { video_id: id, status })
+        const row = b.closest('.row')
+        panel.querySelectorAll('.relpanel, .cmtpanel').forEach((p) => {
+          if ((p.dataset.panel ?? p.dataset.cpanel) === id) p.remove()
+        })
+        row.remove()
+        d.rows = d.rows.filter((v) => v.video_id !== id)
+        bumpCount(panel, -1)
+      } catch (e) { b.disabled = false; toast(panel, e.message) }
+    }
+  })
+  panel.querySelectorAll('[data-vwatch]').forEach((b) => {
+    b.onclick = async () => {
+      b.disabled = true
+      try {
+        await post('/api/watches', {
+          type: 'channel', value: b.dataset.vwatch, label: b.dataset.label, group: { name: 'VQN', icon: '📺' }
+        })
+        b.textContent = '✅ 감시 중 · 📺 VQN'
+      } catch (e) { b.disabled = false; toast(panel, e.message) }
+    }
+  })
+  panel.querySelectorAll('[data-vterm]').forEach((c) => {
+    c.onchange = async () => {
+      try { await post(`/api/vqn/terms/${c.dataset.vterm}/toggle`, { on: c.checked }) }
+      catch (e) { c.checked = !c.checked; toast(panel, e.message) }
+    }
+  })
+  $('#vq-daily').onchange = async (e) => {
+    try { settings = { ...settings, ...await post('/api/settings/vqn-daily', { on: e.target.checked }) } }
+    catch (err) { e.target.checked = !e.target.checked; toast(panel, err.message) }
+  }
+  $('#vq-add').onclick = async () => {
+    try {
+      await post('/api/vqn/terms', { lane: vq.lane, sector: $('#vq-tsec').value, term: $('#vq-term').value })
+      render()
+    } catch (e) { toast(panel, e.message) }
+  }
+  $('#vq-run').onclick = async (e) => {
+    e.target.disabled = true
+    e.target.textContent = '찾는 중…'
+    try {
+      const r = await post('/api/vqn/run', { lane: vq.lane })
+      await render()
+      toast($('#panel'), `검색어 ${r.terms}개 · 새 영상 ${r.added}건 · ${fmt(r.units)}유닛${
+        r.stopped ? ' · 오늘 할당량을 아끼려고 멈췄어요' : ''}${r.errors.length ? ` · 실패 ${r.errors.length}건` : ''}`)
+      refreshStatus()
+    } catch (err) { await render(); toast($('#panel'), err.message) }
+  }
+  const send = $('#vq-send')
+  if (send) send.onclick = async () => {
+    if (!d.rows.length) return
+    window.open(vqnHubLink(d.hub_url, d.rows), '_blank', 'noopener')
+    try { await post('/api/vqn/sent', { ids: d.rows.map((v) => v.video_id) }); render() }
+    catch (e) { toast(panel, e.message) }
+  }
+}
 
 async function render() {
   const panel = $('#panel')
@@ -2290,6 +2470,8 @@ async function render() {
       }
       return
     }
+
+    if (inShaft('vqn')) return await renderVqn(panel)
 
     // 탭 버튼이 없는 옛 화면. /api/radar 를 살려 두려고 분기만 남긴다.
     if (tab === 'radar') {
