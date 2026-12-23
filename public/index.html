@@ -2019,7 +2019,7 @@ const VQ_FLAG = {
 const VQ_KIND = { always: '언제나', season: '때 되면', now: '요즘', watch: '지켜보는 중' }
 const vqKind = (t) => (t.kind === 'season' ? `${t.peak.map((m) => `${m}월`).join('·')}에 몰림` : VQ_KIND[t.kind])
 const vqWhy = (v) => [
-  v.subscribers && v.subscribers < 50000 && v.reach >= 5 ? `구독자 ${fmt(v.subscribers)}명 채널` : '',
+  v.license !== 'creativeCommon' && v.subscribers && v.subscribers < 50000 && v.reach >= 5 ? `구독자 ${fmt(v.subscribers)}명 채널` : '',
   v.steady ? `'${v.steady.name}' 주제로 ${v.steady.channels}개 채널이 터짐 (${vqKind(v.steady)})` : '',
   v.hooks?.length ? `제목: ${v.hooks.join(', ')}` : ''
 ].filter(Boolean)
