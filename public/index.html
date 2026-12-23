@@ -859,11 +859,19 @@ async function api(path, opts) {
 }
 
 function showGate() { $('#gate').classList.remove('hide'); $('#app').classList.add('hide') }
+// 두 곳을 한 번에 읽는다. 하나가 실패해도 나머지 칸은 보여야 하므로 각자 삼킨다.
+const loadBrief = () => ({
+  picks: api('/api/picks?level=all&target=all').catch(() => null),
+  hot: api(`/api/hot?${pq()}`).catch(() => null)
+})
+let briefAhead = null // 처음 열 때 미리 받아 둔 것. 한 번 쓰고 버린다
+
 async function showApp() {
   $('#gate').classList.add('hide')
   $('#app').classList.remove('hide')
   renderTabs()
   $('#panel').innerHTML = skeleton() // 설정을 읽는 몇 초 동안 빈 화면으로 두지 않는다
+  if (tab === 'brief') briefAhead = loadBrief() // 설정을 기다리는 동안 목록도 같이 받아 둔다
   try { settings = await api('/api/settings') } catch { /* 게이트에서 처리 */ }
   renderTabs()
   render()
@@ -2263,12 +2271,10 @@ async function render() {
   if (tab === 'mine' && !shaftDefs().some(([k]) => k === shaft)) shaft = 'dig'
   try {
     if (tab === 'brief') {
-      // 두 곳을 한 번에 읽는다. 하나가 실패해도 나머지 칸은 보여야 하므로 각자 삼킨다.
       // 상태는 여기서 부르지 않는다 — 전역 상태바(refreshStatus)가 이미 60초마다 읽는다.
-      const [picks, hot] = await Promise.all([
-        api('/api/picks?level=all&target=all').catch(() => null),
-        api(`/api/hot?${pq()}`).catch(() => null)
-      ])
+      const load = briefAhead ?? loadBrief()
+      briefAhead = null
+      const [picks, hot] = await Promise.all([load.picks, load.hot])
 
       // 검토 대기 = 일반 예심 + 🅐 전용. 킵(보류)은 이미 한 번 판단한 것이라 뺀다.
       const pending = [...(picks?.auto ?? []), ...(picks?.sensitive ?? [])]

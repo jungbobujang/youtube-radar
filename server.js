@@ -514,7 +514,7 @@ const METRIC = {
   TREND_MIN_SAMPLE: 5,    // 각 구간에 영상이 이만큼은 있어야 판정한다
   TREND_DECLINE: 0.5,     // 이 아래면 ⚠️ 쇠락
   TREND_RISE: 1.5,        // 이 위면 📈 상승
-  TREND_TTL_MIN: 60,      // 활력 계산 캐시 유지(분). 채널 추세는 시간 단위로 안 변한다
+  TREND_TTL_MIN: 720,     // 활력·휴면 계산 유지(분). 수집이 끝날 때마다 새로 하므로 넉넉히 둔다
   REACH_PCT_FLOOR: 0.25,  // 발굴점수의 침투력 항 하한 (0 이면 최하위가 점수를 0으로 만든다)
   HOT_ENGAGE_PCTL: 0.75,  // 참여율 상위 25% 에 💬 진한반응
   CHANNEL_TTL_H: 24,      // 구독자 수 갱신 주기(시간)
@@ -564,49 +564,100 @@ function median(sorted) {
 // 상시로 ⚠️ 로 만든다. EBS 는 구독자가 543만이라 무엇을 올려도 비율이 바닥이지
 // 채널이 죽은 게 아니다. 자기 과거와 견주면 "요즘 성적이 떨어지고 있나" 라는
 // 원래 물음에 그대로 답할 수 있고, 채널 크기와도 무관해진다.
-let trendCache = { at: 0, map: new Map() }
+// 활력과 휴면은 둘 다 yt_videos 를 처음부터 끝까지 읽어야 나온다(1.8만 건에 약 30초).
+// 그래서 한 번 훑을 때 둘을 같이 만들어 두고, 화면은 늘 만들어 둔 값을 바로 읽는다.
+//   - 서버가 켜질 때와 수집이 끝날 때 뒤에서 새로 만든다
+//   - 오래된 값이면 일단 그 값을 주고 뒤에서 새로 만든다 (사람을 기다리게 하지 않는다)
+//   - 새로 만들다 실패하면 이전 값을 그대로 쓴다
+const derived = { at: 0, trends: null, dormancy: null }
+let derivedJob = null
+let derivedAgain = false
 
-function invalidateTrends() {
-  trendCache = { at: 0, map: new Map() }
+// 지금까지 저장된 영상을 반영해 새로 만든다. 이미 만드는 중이면 그 작업은 방금 저장한
+// 영상을 놓쳤을 수 있으므로 끝난 뒤 한 번 더 돌게 하고, 그것까지 기다린다.
+function refreshDerived() {
+  if (derivedJob) {
+    derivedAgain = true
+    return derivedJob
+  }
+  derivedJob = (async () => {
+    do {
+      derivedAgain = false
+      const started = Date.now()
+      const { trends, dormancy, videos } = await buildDerived()
+      Object.assign(derived, { at: Date.now(), trends, dormancy })
+      console.log(`[metric] 활력·휴면 계산 완료 — 영상 ${videos}건 · ${Date.now() - started}ms`)
+    } while (derivedAgain)
+  })().finally(() => { derivedJob = null })
+  return derivedJob
 }
 
-async function channelTrends() {
-  if (trendCache.map.size > 0 && Date.now() - trendCache.at < METRIC.TREND_TTL_MIN * 60e3) {
-    return trendCache.map
-  }
+function refreshDerivedInBackground() {
+  refreshDerived().catch((err) => console.warn(`[metric] 활력·휴면 계산 실패: ${err.message}`))
+}
 
+// 만들어 둔 값을 읽는다. 켜진 직후라 아직 없을 때만 기다린다.
+async function readDerived(key) {
+  if (!derived[key]) {
+    try {
+      await (derivedJob ?? refreshDerived())
+    } catch (err) {
+      console.warn(`[metric] 활력·휴면 계산 실패: ${err.message}`)
+      return new Map() // 빈 맵이면 화면에 표시만 빠진다
+    }
+  } else if (!derivedJob && Date.now() - derived.at > METRIC.TREND_TTL_MIN * 60e3) {
+    refreshDerivedInBackground()
+  }
+  return derived[key]
+}
+
+const channelTrends = () => readDerived('trends')
+
+async function buildDerived() {
   const win = METRIC.TREND_WINDOW_D * DAY
   const mid = Date.now() - win
-  const since = new Date(Date.now() - 2 * win).toISOString()
+  const since = Date.now() - 2 * win
 
-  // 180일치를 한 번에 훑는다. PostgREST 기본 상한(1000행)에 조용히 잘리지 않게 페이지로 나눈다.
-  const PAGE_SIZE = 1000
-  const rows = []
-  for (let from = 0; ; from += PAGE_SIZE) {
-    const { data, error } = await supabase
-      .from('yt_videos')
-      .select('channel_id, published_at, views')
-      .gte('published_at', since)
-      .not('channel_id', 'is', null)
-      .order('published_at', { ascending: false })
-      .range(from, from + PAGE_SIZE - 1)
-    if (error) {
-      console.warn(`[metric] 채널 활력 계산 실패: ${error.message}`)
-      return trendCache.map // 이전 값이라도 쓴다 (없으면 빈 맵 → 표시 안 함)
-    }
-    rows.push(...(data ?? []))
-    if (!data || data.length < PAGE_SIZE) break
-  }
+  const [chans, hasCache] = await Promise.all([channelMap(), dormantColumnsReady()])
+  // 채널을 못 읽은 채로 만들면 구독자 수가 전부 0 인 판정이 한참 남는다
+  if (chans.size === 0) throw new Error('채널 정보를 읽지 못했습니다')
 
   const buckets = new Map()
-  for (const r of rows) {
-    const t = new Date(r.published_at).getTime()
-    if (!Number.isFinite(t)) continue
-    if (!buckets.has(r.channel_id)) buckets.set(r.channel_id, { recent: [], prev: [] })
-    const b = buckets.get(r.channel_id)
-    ;(t >= mid ? b.recent : b.prev).push(Number(r.views ?? 0))
+  const seen = new Map()
+  let videos = 0
+
+  // PostgREST 기본 상한(1000행)에 조용히 잘리지 않게 나눠 읽는다. 앞에서부터 건너뛰는
+  // range 는 뒤로 갈수록 느려져서, 마지막으로 읽은 video_id 다음부터 이어 읽는다.
+  const PAGE_SIZE = 1000
+  for (let last = ''; ;) {
+    const { data, error } = await supabase
+      .from('yt_videos').select('video_id, channel_id, published_at, views, title')
+      .gt('video_id', last)
+      .order('video_id', { ascending: true })
+      .limit(PAGE_SIZE)
+    if (error) throw new Error(error.message)
+    for (const v of data ?? []) {
+      videos++
+      if (!v.channel_id) continue
+      addToTrend(buckets, v, since, mid)
+      addToDormancy(seen, v)
+    }
+    if (!data || data.length < PAGE_SIZE) break
+    last = data[data.length - 1].video_id
   }
 
+  return { videos, trends: trendMap(buckets), dormancy: dormancyFrom(seen, chans, hasCache) }
+}
+
+function addToTrend(buckets, v, since, mid) {
+  const t = new Date(v.published_at).getTime()
+  if (!Number.isFinite(t) || t < since) return
+  if (!buckets.has(v.channel_id)) buckets.set(v.channel_id, { recent: [], prev: [] })
+  const b = buckets.get(v.channel_id)
+  ;(t >= mid ? b.recent : b.prev).push(Number(v.views ?? 0))
+}
+
+function trendMap(buckets) {
   const map = new Map()
   for (const [id, b] of buckets) {
     const recentMed = median(b.recent.sort((a, c) => a - c))
@@ -625,8 +676,6 @@ async function channelTrends() {
       ratio: enough ? recentMed / prevMed : null
     })
   }
-
-  trendCache = { at: Date.now(), map }
   return map
 }
 
@@ -1446,7 +1495,12 @@ async function collect(opts = {}) {
   }
 
   addUnitsToday(report.units, 'collect')
-  invalidateTrends() // 새 영상이 들어왔으니 다음 조회 때 활력을 다시 계산한다
+  // 새 영상이 들어왔으니 활력·휴면을 다시 계산한다. 바로 아래 예심이 이 값을 쓴다.
+  try {
+    await refreshDerived()
+  } catch (err) {
+    console.warn(`[metric] 활력·휴면 계산 실패: ${err.message}`)
+  }
 
   // 수집이 끝났으니 0차 선별을 돌린다 (DB 만 본다 — 할당량 0)
   try {
@@ -1815,44 +1869,26 @@ function dormancyLevel(lastUploadAt) {
 //   verified=false : yt_videos 의 최신 게시일로 추정한 값
 //     └ 감시 중인 채널은 업로드 목록을 통째로 훑으므로 추정도 정확하다.
 //       HOT 으로 발견한 채널은 조회수순 검색 결과뿐이라 실제보다 오래돼 보일 수 있다.
-let dormancyCache = { at: 0, map: null }
-const DORMANCY_TTL_MS = 5 * 60e3 // 파생값이라 잠깐 재사용해도 된다 (탐사·채굴 후에는 비운다)
+const dormancyMap = () => readDerived('dormancy')
 
-async function dormancyMap() {
-  if (dormancyCache.map && Date.now() - dormancyCache.at < DORMANCY_TTL_MS) {
-    return dormancyCache.map
+// 채널별 최신 게시일·최고 조회수 (DB 안에서만 — 할당량 0)
+// 영상 전체를 도는 자리라 채널마다 상위 2건만 들고 간다. 다 모았다가 정렬하면
+// 영상 수만큼 메모리를 쓰는데, 정작 쓰는 건 대표작 2개뿐이다.
+function addToDormancy(seen, v) {
+  let cur = seen.get(v.channel_id)
+  if (!cur) seen.set(v.channel_id, (cur = { latest: null, hits: [] }))
+  if (!cur.latest || v.published_at > cur.latest) cur.latest = v.published_at
+  const hit = { video_id: v.video_id, title: v.title, views: Number(v.views ?? 0) }
+  if (cur.hits.length < 2) {
+    cur.hits.push(hit)
+    cur.hits.sort((a, b) => b.views - a.views)
+  } else if (hit.views > cur.hits[1].views) {
+    cur.hits[1] = hit
+    cur.hits.sort((a, b) => b.views - a.views)
   }
-  const chans = await channelMap()
-  const hasCache = await dormantColumnsReady()
+}
 
-  // 채널별 최신 게시일·최고 조회수 (DB 안에서만 — 할당량 0)
-  // 영상 전체를 도는 자리라 채널마다 상위 2건만 들고 간다. 다 모았다가 정렬하면
-  // 영상 수만큼 메모리를 쓰는데, 정작 쓰는 건 대표작 2개뿐이다.
-  const seen = new Map()
-  const PAGE_SIZE = 1000
-  for (let from = 0; ; from += PAGE_SIZE) {
-    const { data, error } = await supabase
-      .from('yt_videos').select('channel_id, published_at, views, title, video_id')
-      .order('published_at', { ascending: false })
-      .range(from, from + PAGE_SIZE - 1)
-    if (error || !data?.length) break
-    for (const v of data) {
-      if (!v.channel_id) continue
-      let cur = seen.get(v.channel_id)
-      if (!cur) seen.set(v.channel_id, (cur = { latest: null, hits: [] }))
-      if (!cur.latest || v.published_at > cur.latest) cur.latest = v.published_at
-      const hit = { video_id: v.video_id, title: v.title, views: Number(v.views ?? 0) }
-      if (cur.hits.length < 2) {
-        cur.hits.push(hit)
-        cur.hits.sort((a, b) => b.views - a.views)
-      } else if (hit.views > cur.hits[1].views) {
-        cur.hits[1] = hit
-        cur.hits.sort((a, b) => b.views - a.views)
-      }
-    }
-    if (data.length < PAGE_SIZE) break
-  }
-
+function dormancyFrom(seen, chans, hasCache) {
   const out = new Map()
   for (const [id, agg] of seen) {
     const c = chans.get(id)
@@ -1875,7 +1911,6 @@ async function dormancyMap() {
       hits
     })
   }
-  dormancyCache = { at: Date.now(), map: out }
   return out
 }
 
@@ -2161,12 +2196,12 @@ async function prospectHot({ kr = true, global = true } = {}) {
   // 💀 휴면 판정 — 방금 발견한 채널까지 포함해 '마지막 업로드'를 실제로 확인한다.
   // 검색(100유닛)에 견주면 채널당 1유닛은 잔돈이라 탐사 끝에 붙여 둔다.
   try {
-    dormancyCache = { at: 0, map: null } // 방금 저장한 영상이 판정에 반영되게 비운다
+    await refreshDerived() // 방금 저장한 영상이 판정에 반영되게 새로 만든다
     const targets = await dormantScanTargets(await dormancyMap())
     const d = await verifyLastUploads(targets)
     report.units += d.units
     report.dormant_checked = d.checked
-    dormancyCache = { at: 0, map: null } // 확인 결과를 다음 조회가 바로 읽도록
+    refreshDerivedInBackground() // 확인 결과를 다음 조회가 읽도록
   } catch (err) {
     report.errors.push(`휴면 판정: ${err.message}`)
   }
@@ -2594,13 +2629,14 @@ app.get('/api/fresh', requireAuth, async (req, res) => {
 
 app.get('/api/settings', requireAuth, async (req, res) => {
   try {
-    const s = await readSettings()
-    const { data: chans } = await supabase
-      .from('yt_watches').select('value, label').eq('type', 'channel').order('label')
-    const { data: groups } = await supabase
-      .from('yt_groups').select('*').order('position', { ascending: true })
-    // 발굴 탭 채널 필터에 💀/😴 를 붙이려고 휴면 등급을 같이 보낸다
-    const dorm = await dormancyMap()
+    const [s, { data: chans }, { data: groups }] = await Promise.all([
+      readSettings(),
+      supabase.from('yt_watches').select('value, label').eq('type', 'channel').order('label'),
+      supabase.from('yt_groups').select('*').order('position', { ascending: true })
+    ])
+    // 발굴 탭 채널 필터에 💀/😴 를 붙이려고 휴면 등급을 같이 보낸다.
+    // 첫 화면이 이 응답을 기다리므로, 켜진 직후라 아직 판정이 없으면 표시 없이 보낸다.
+    const dorm = derived.dormancy ? await dormancyMap() : new Map()
     const channels = (chans ?? []).map((c) => ({
       ...c, dormant: dorm.get(c.value)?.level ?? null
     }))
@@ -3109,10 +3145,35 @@ app.get('/api/picks', requireAuth, async (req, res) => {
       q = q.eq('starred', true) // 컬럼 이관 전에는 옛 즐겨찾기를 그대로 보여준다
     }
 
-    const { data, error } = await q.order('starred_at', { ascending: false }).limit(300)
+    const [auditionOn, keptOn, conceptOn] = await Promise.all([
+      auditionColumnsReady(), keptColumnReady(), conceptColumnReady()
+    ])
+
+    // 🤖 예심 통과 — 기계가 걸러 놓고 사람 검토를 기다리는 것 (auto_picked & 아직 안 담김)
+    let pendingQuery = null
+    if (auditionOn) {
+      pendingQuery = supabase
+        .from('yt_videos').select('*')
+        .eq('excluded', false) // not null default false 라 이 비교로 충분하다
+        .or('pick_level.is.null,pick_level.eq.0')
+        .order('auto_picked_at', { ascending: false })
+        .limit(150)
+      // 킵도 예심에서 나온 것이라 auto_picked 는 그대로 두고 kept 로만 갈라 놓는다
+      pendingQuery = keptOn
+        ? pendingQuery.or('auto_picked.eq.true,kept.eq.true') : pendingQuery.eq('auto_picked', true)
+    }
+
+    // 서로 기다릴 필요가 없는 조회는 한꺼번에 보낸다. DB 왕복이 느려서 줄 세우면 그대로 쌓인다.
+    const [{ data, error }, { chans, trends }, { data: all }, { data: pending }] = await Promise.all([
+      q.order('starred_at', { ascending: false }).limit(300),
+      channelContext(),
+      ready
+        ? supabase.from('yt_videos').select('pick_level, target_group').gte('pick_level', 1).limit(2000)
+        : { data: null },
+      pendingQuery ?? { data: null }
+    ])
     if (error) throw error
 
-    const { chans, trends } = await channelContext()
     const rows = rescoreByTier(
       (data ?? []).map((v) => ({
         ...v,
@@ -3123,16 +3184,24 @@ app.get('/api/picks', requireAuth, async (req, res) => {
       b.pick_level - a.pick_level ||
       new Date(b.starred_at ?? 0) - new Date(a.starred_at ?? 0))
 
-    attachEvergreen(rows, await velocityMap(rows.map((v) => v.video_id)))
-    await attachSaturation(rows)
+    const waiting = rescoreByTier((pending ?? []).map((v) => ({
+      ...v, ...deriveMetrics(v, chans.get(v.channel_id), trends.get(v.channel_id))
+    })))
+    attachGrades(waiting)
+
+    await Promise.all([rows, waiting].map(async (list) => {
+      const [velocity] = await Promise.all([
+        velocityMap(list.map((v) => v.video_id)), attachSaturation(list)
+      ])
+      attachEvergreen(list, velocity)
+    }))
+    waiting.sort((a, b) => b.dig_score - a.dig_score)
 
     // 요약은 화면 필터와 무관하게 담아 둔 것 전체 기준으로 센다
     const summary = { total: 0, candidate: 0, confirmed: 0, by_target: { none: 0 } }
     for (const t of TARGETS) summary.by_target[t] = 0
 
     if (ready) {
-      const { data: all } = await supabase
-        .from('yt_videos').select('pick_level, target_group').gte('pick_level', 1).limit(2000)
       for (const r of all ?? []) {
         summary.total++
         if (Number(r.pick_level) >= 2) summary.confirmed++
@@ -3145,44 +3214,20 @@ app.get('/api/picks', requireAuth, async (req, res) => {
       summary.by_target.none = rows.length
     }
 
-    // 🤖 예심 통과 — 기계가 걸러 놓고 사람 검토를 기다리는 것 (auto_picked & 아직 안 담김)
-    let auto = []
-    let sensitive = []
-    let kept = []
-    const auditionOn = await auditionColumnsReady()
-    const keptOn = await keptColumnReady()
-
-    if (auditionOn) {
-      let q = supabase
-        .from('yt_videos').select('*')
-        .eq('excluded', false) // not null default false 라 이 비교로 충분하다
-        .or('pick_level.is.null,pick_level.eq.0')
-        .order('auto_picked_at', { ascending: false })
-        .limit(150)
-      // 킵도 예심에서 나온 것이라 auto_picked 는 그대로 두고 kept 로만 갈라 놓는다
-      q = keptOn ? q.or('auto_picked.eq.true,kept.eq.true') : q.eq('auto_picked', true)
-
-      const { data: pending } = await q
-      const rows = rescoreByTier((pending ?? []).map((v) => ({
-        ...v, ...deriveMetrics(v, chans.get(v.channel_id), trends.get(v.channel_id))
-      })))
-      attachGrades(rows)
-      attachEvergreen(rows, await velocityMap(rows.map((v) => v.video_id)))
-      await attachSaturation(rows)
-      rows.sort((a, b) => b.dig_score - a.dig_score)
-
-      // 🤔 킵 → 🅐 전용(민감 주제) → 일반 검토 대기 순으로 갈라 담는다
-      for (const v of rows) {
-        if (keptOn && v.kept) kept.push(v)
-        else if (v.sensitive?.length > 0) sensitive.push(v)
-        else auto.push(v)
-      }
+    // 🤔 킵 → 🅐 전용(민감 주제) → 일반 검토 대기 순으로 갈라 담는다
+    const auto = []
+    const sensitive = []
+    const kept = []
+    for (const v of waiting) {
+      if (keptOn && v.kept) kept.push(v)
+      else if (v.sensitive?.length > 0) sensitive.push(v)
+      else auto.push(v)
     }
 
     // 개념 태그 컬럼이 없으면 화면에서 입력칸 자체를 감춘다 (저장할 때 503 을 보느니)
     res.json({
       rows, auto, sensitive, kept, summary, ready,
-      concept_ready: await conceptColumnReady(),
+      concept_ready: conceptOn,
       audition_ready: auditionOn,
       kept_ready: keptOn
     })
@@ -3194,10 +3239,28 @@ app.get('/api/picks', requireAuth, async (req, res) => {
 // 🔥 HOT — 세 칸. 감시망 안 데이터로 만드는 칸은 할당량을 쓰지 않는다.
 app.get('/api/hot', requireAuth, async (req, res) => {
   try {
-    const { chans, trends } = await channelContext()
-    const overrides = await formatOverrides()
-    const watched = await watchedChannelIds()
-    const dismissed = await dismissedChannelIds() // 🚫 관심없음 (until 이 미래인 것만)
+    const since = new Date(Date.now() - HOT.TRENDING_DAYS * DAY).toISOString()
+    // 서로 기다릴 필요가 없는 조회라 한꺼번에 보낸다
+    const [
+      { chans, trends }, overrides, watched, dismissed, dorm, backlogReady,
+      { data: recent }, { data: found }
+    ] = await Promise.all([
+      channelContext(),
+      formatOverrides(),
+      watchedChannelIds(),
+      dismissedChannelIds(), // 🚫 관심없음 (until 이 미래인 것만)
+      dormancyMap(),
+      backlogOnlyColumnReady(),
+      supabase
+        .from('yt_videos').select('*')
+        .gte('published_at', since).gte('score', 0)
+        .gte('multiple', HOT.TRENDING_MIN_MULT)
+        .order('multiple', { ascending: false }).limit(300),
+      supabase
+        .from('yt_videos').select('*')
+        .like('source', 'hot:%')
+        .order('views', { ascending: false }).limit(500)
+    ])
     const decorate = (v) => ({
       ...v,
       format: effectiveFormat(v, overrides),
@@ -3205,23 +3268,12 @@ app.get('/api/hot', requireAuth, async (req, res) => {
     })
 
     // 1) 🔥 지금 뜨는 주제 — 최근 90일 중 배율·침투 상위 (감시망 안, 무료)
-    const since = new Date(Date.now() - HOT.TRENDING_DAYS * DAY).toISOString()
-    const { data: recent } = await supabase
-      .from('yt_videos').select('*')
-      .gte('published_at', since).gte('score', 0)
-      .gte('multiple', HOT.TRENDING_MIN_MULT)
-      .order('multiple', { ascending: false }).limit(300)
-
     const trending = rescoreByTier((recent ?? []).map(decorate))
     attachGrades(trending)
     trending.sort((a, b) => b.dig_score - a.dig_score)
     const trendingOut = hidePicked(trending, req).slice(0, HOT.TOP)
 
     // 2)·3) 탐사로 걸린 것들 (감시망 밖)
-    const { data: found } = await supabase
-      .from('yt_videos').select('*')
-      .like('source', 'hot:%')
-      .order('views', { ascending: false }).limit(500)
     const hot = (found ?? []).map(decorate)
       .filter((v) => !watched.has(v.channel_id))
       .filter((v) => HOT.FORMATS.includes(v.format))
@@ -3294,7 +3346,6 @@ app.get('/api/hot', requireAuth, async (req, res) => {
     // 4) 💀 휴면 광산 — 캐시된 판정만 읽는다 (이 칸도 할당량 0).
     //    확인이 안 된 채널은 감시 중일 때만 올린다. HOT 으로 발견한 채널의 추정치는
     //    조회수순 검색 결과라 실제보다 오래돼 보여서, 잘못 캐면 유닛만 버린다.
-    const dorm = await dormancyMap()
     const dormant = [...dorm.values()]
       .filter((d) => d.level && d.hit)
       .filter((d) => d.verified || watched.has(d.channel_id))
@@ -3314,7 +3365,7 @@ app.get('/api/hot', requireAuth, async (req, res) => {
         dead_days: DORMANT.DEAD_DAYS,
         hit_reach: DORMANT.HIT_REACH,
         hit_views: DORMANT.HIT_VIEWS,
-        backlog_only_ready: await backlogOnlyColumnReady()
+        backlog_only_ready: backlogReady
       },
       last_prospect_at: lastHotAt || null,
       cost: hotCost(),
@@ -3431,7 +3482,6 @@ app.post('/api/hot/mine', requireAuth, async (req, res) => {
       data.group_error = gerr.message
     }
 
-    dormancyCache = { at: 0, map: null }
     // 컬럼이 없으면 신작도 같이 보게 된다. 화면이 그 사실을 알 수 있게 알려 준다.
     data.backlog_only = backlogReady
     res.json(data)
@@ -4004,6 +4054,9 @@ if (require.main !== module) return
 
 app.listen(PORT, () => {
   console.log(`[server] http://localhost:${PORT}`)
+
+  // 첫 화면이 기다리지 않게 활력·휴면을 미리 만들어 둔다
+  refreshDerivedInBackground()
 
   // 시작 시 1회 — 단, 최근 ${BOOT_COLLECT_GAP_H}시간 안에 누가 이미 돌았으면 건너뛴다
   shouldCollectOnBoot()
