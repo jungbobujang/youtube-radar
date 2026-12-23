@@ -2489,7 +2489,8 @@ function rebuildScreens(delay) {
 app.use('/api', (req, res, next) => {
   const changes = !['GET', 'HEAD', 'OPTIONS'].includes(req.method) 
     && req.path !== '/login' && !req.path.startsWith('/vqn/')
-  if (changes) res.on('finish', () => { if (res.statusCode < 400) dropScreens() })
+  if (changes) res.on('finish', () => { if (res.statusCode < 400) { dropScreens(); vqn.forget() } })
+  if (req.path === '/hot') vqn.warm() // 첫 화면을 여는 동안 VQN 칸도 새로 읽어 둔다
   next()
 })
 
@@ -4207,7 +4208,8 @@ app.listen(PORT, () => {
     refreshPickComments().catch((err) => console.error('[comments] 주간 갱신 실패:', err.message))
   }, { timezone: COLLECT_TZ })
 
-  vqn.seedTerms().catch((err) => console.error('[vqn] 검색어 넣기 실패:', err.message))
+  // 넣은 검색어까지 읽히도록 넣고 나서 읽는다
+  vqn.seedTerms().catch((err) => console.error('[vqn] 검색어 넣기 실패:', err.message)).then(() => vqn.warm())
   // 📺 VQN — 매일 아침, 정규 수집이 끝난 뒤 남은 할당량으로 돈다
   cron.schedule(VQN.CRON, () => {
     vqn.daily().catch((err) => console.error('[vqn] 매일 찾기 실패:', err.message))
