@@ -1,6 +1,7 @@
 const fs = require('fs')
 const path = require('path')
 const express = require('express')
+const compression = require('compression')
 const cron = require('node-cron')
 const { createClient } = require('@supabase/supabase-js')
 const { createHmac } = require('crypto')
@@ -586,7 +587,7 @@ function refreshDerived() {
       const started = Date.now()
       const { trends, dormancy, videos } = await buildDerived()
       Object.assign(derived, { at: Date.now(), trends, dormancy })
-      dropScreens(0)
+      renewScreens()
       console.log(`[metric] 활력·휴면 계산 완료 — 영상 ${videos}건 · ${Date.now() - started}ms`)
     } while (derivedAgain)
   })().finally(() => { derivedJob = null })
@@ -1516,7 +1517,7 @@ async function collect(opts = {}) {
     ...report
   }
   writeLastRun(lastRun) // 재시작해도 '마지막 수집' 이 남아 있게
-  dropScreens(0) // 새 영상과 예심 결과가 첫 화면에 바로 보이게
+  renewScreens() // 새 영상과 예심 결과가 첫 화면에 바로 보이게
   console.log('[collect] 완료', JSON.stringify(lastRun))
   return lastRun
 }
@@ -2387,6 +2388,7 @@ function passesSubFilter(v, chans, key) {
 // ---------------------------------------------------------------- 서버
 
 const app = express()
+app.use(compression()) // 화면 파일 하나가 150KB 라 줄여 보내야 처음이 빠르다
 app.use(express.json())
 
 // ---- 목록 미리 만들어 두기
@@ -2394,7 +2396,8 @@ app.use(express.json())
 // DB 가 멀어 한 번 다녀오는 데만 0.3~1초가 걸린다. 목록 하나에 몇 번씩 다녀오므로,
 // 자주 여는 목록은 만들어 둔 응답을 바로 주고 뒤에서 새로 만든다.
 //   - 담기·빼기·설정처럼 무언가 바꾸는 요청이 끝나면 전부 버린다 → 바꾼 것이 바로 보인다
-//   - 수집이나 활력 계산이 끝나도 버리고, 첫 화면에 쓰는 것은 바로 다시 만들어 둔다
+//   - 수집이나 활력 계산이 끝나면 새로 만들고, 그동안은 이전 것을 준다
+//   - 📺 VQN 은 다른 표를 쓰므로 거기서 한 일은 이 목록들과 무관하다
 //   - DB 를 직접 고친 경우는 SCREEN_FRESH_MS 뒤에 연 다음 번부터 보인다
 const SCREEN_FRESH_MS = 60e3
 const SCREEN_MAX = 60 // 필터 조합이 끝없이 쌓이지 않게
@@ -2403,7 +2406,10 @@ const SCREEN_WARM = [
   '/api/picks?level=all&target=all',
   '/api/hot?picked=0',
   '/api/dig?period=all&sort=dig&group=all&channel=all&subs=all&format=long&picked=0',
-  '/api/fresh?group=all&channel=all&subs=all&format=long&picked=0'
+  '/api/fresh?group=all&channel=all&subs=all&format=long&picked=0',
+  '/api/watches',
+  '/api/hot/dismissals',
+  '/api/groups'
 ]
 const screenHandlers = new Map() // 경로 → 원래 처리 함수
 const screens = new Map()        // 주소 → { at, body }
@@ -2452,16 +2458,26 @@ function screen(pathname, handler) {
   })
 }
 
-// 만들어 둔 목록을 버리고, 잠시 뒤 첫 화면에 쓰는 것을 다시 만들어 둔다.
-// 별을 연달아 누를 때마다 DB 를 훑지 않도록 마지막 변경에서 delay 만큼 쉬었다가 한 번만 만든다.
-function dropScreens(delay = 5000) {
-  screenGen++
+// 사람이 무언가 바꿨을 때. 만들어 둔 목록을 버리고, 잠시 뒤 자주 쓰는 것을 다시 만들어 둔다.
+// 별을 연달아 누를 때마다 DB 를 훑지 않도록 마지막 변경에서 잠깐 쉬었다가 한 번만 만든다.
+function dropScreens() {
   screens.clear()
+  rebuildScreens(5000)
+}
+
+// 뒤에서 도는 작업이 끝났을 때. 새로 만드는 몇 초 동안은 이전 목록을 준다.
+function renewScreens() {
+  for (const hit of screens.values()) hit.at = 0
+  rebuildScreens(0)
+}
+
+function rebuildScreens(delay) {
+  screenGen++
   screenJobs.clear() // 만들던 것은 기다리던 쪽에만 주고, 새로 온 요청은 처음부터 다시 만든다
   clearTimeout(screenTimer)
   screenTimer = setTimeout(async () => {
     for (const url of SCREEN_WARM) {
-      if (screens.has(url)) continue
+      if (screens.get(url)?.at) continue
       try { await buildScreen(url) } catch (err) {
         console.warn(`[screen] ${url} 미리 만들기 실패: ${err.message}`)
       }
@@ -2471,7 +2487,8 @@ function dropScreens(delay = 5000) {
 }
 
 app.use('/api', (req, res, next) => {
-  const changes = !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.path !== '/login'
+  const changes = !['GET', 'HEAD', 'OPTIONS'].includes(req.method) 
+    && req.path !== '/login' && !req.path.startsWith('/vqn/')
   if (changes) res.on('finish', () => { if (res.statusCode < 400) dropScreens() })
   next()
 })
@@ -2737,7 +2754,7 @@ screen('/api/settings', async (req, res) => {
 
 // ---- 그룹 CRUD
 
-app.get('/api/groups', requireAuth, async (req, res) => {
+screen('/api/groups', async (req, res) => {
   try {
     const { data: groups, error } = await supabase
       .from('yt_groups').select('*').order('position', { ascending: true })
@@ -3517,7 +3534,7 @@ app.delete('/api/hot/dismiss/:channelId', requireAuth, async (req, res) => {
 })
 
 // 감시 관리의 '관심없음 목록' — 만료된 것은 빼고 해제 예정일이 가까운 순
-app.get('/api/hot/dismissals', requireAuth, async (req, res) => {
+screen('/api/hot/dismissals', async (req, res) => {
   try {
     if (!(await dismissTableReady())) return res.json({ ready: false, rows: [] })
     const { data, error } = await supabase
@@ -3863,19 +3880,21 @@ app.get('/api/tracking', requireAuth, async (req, res) => {
   }
 })
 
-app.get('/api/watches', requireAuth, async (req, res) => {
-  const { data, error } = await supabase
-    .from('yt_watches').select('*').order('created_at', { ascending: true })
-  if (error) return res.status(500).json({ error: error.message })
+screen('/api/watches', async (req, res) => {
   // 이미 감시 중인 채널도 휴면일 수 있다 (뇌과학 쓸래요? 처럼). 같은 잣대로 표시한다.
-  const dorm = await dormancyMap()
+  const [{ data, error }, dorm, growth] = await Promise.all([
+    supabase.from('yt_watches').select('*').order('created_at', { ascending: true }),
+    dormancyMap(),
+    channelGrowth()
+  ])
+  if (error) return res.status(500).json({ error: error.message })
   const dormancy = {}
   for (const w of data ?? []) {
     if (w.type !== 'channel') continue
     const d = dorm.get(w.value)
     if (d?.level) dormancy[w.value] = { level: d.level, months: d.months, verified: d.verified }
   }
-  res.json({ watches: data ?? [], lastRun, growth: await channelGrowth(), dormancy })
+  res.json({ watches: data ?? [], lastRun, growth, dormancy })
 })
 
 // yt_watches 에는 (type, value) 유니크 제약이 없다. DB 오류에 기대면 같은 채널이

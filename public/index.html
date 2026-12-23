@@ -865,14 +865,20 @@ const loadBrief = () => ({
   hot: api(`/api/hot?${pq()}`).catch(() => null)
 })
 let briefAhead = null // 처음 열 때 미리 받아 둔 것. 한 번 쓰고 버린다
+let settingsAhead = null
+function loadAhead() {
+  if (tab === 'brief') briefAhead = loadBrief()
+  settingsAhead = api('/api/settings').catch(() => null) // 401 은 게이트에서 처리
+}
 
 async function showApp() {
   $('#gate').classList.add('hide')
   $('#app').classList.remove('hide')
   renderTabs()
   $('#panel').innerHTML = skeleton() // 설정을 읽는 몇 초 동안 빈 화면으로 두지 않는다
-  if (tab === 'brief') briefAhead = loadBrief() // 설정을 기다리는 동안 목록도 같이 받아 둔다
-  try { settings = await api('/api/settings') } catch { /* 게이트에서 처리 */ }
+  if (!settingsAhead) loadAhead()
+  settings = await settingsAhead ?? settings
+  settingsAhead = null
   renderTabs()
   render()
   refreshStatus()
@@ -2650,12 +2656,12 @@ async function render() {
       return
     }
 
-    const { watches, lastRun, growth, dormancy } = await api('/api/watches')
-    // 표가 아직 없으면 조용히 빈 목록 (SQL 미실행 상태에서도 화면은 그대로 돈다)
-    const dismissals = await api('/api/hot/dismissals')
-      .then((r) => r.rows ?? [])
-      .catch(() => [])
-    const { groups, links } = await api('/api/groups')
+    const [{ watches, lastRun, growth, dormancy }, dismissals, { groups, links }] = await Promise.all([
+      api('/api/watches'),
+      // 표가 아직 없으면 조용히 빈 목록 (SQL 미실행 상태에서도 화면은 그대로 돈다)
+      api('/api/hot/dismissals').then((r) => r.rows ?? []).catch(() => []),
+      api('/api/groups')
+    ])
     settings.groups = groups
 
     const of = (t) => watches.filter((w) => w.type === t)
@@ -3117,11 +3123,13 @@ $('#run').onclick = async () => {
 $('#enter').onclick = async () => {
   try {
     await api('/api/login', { method: 'POST', body: JSON.stringify({ code: $('#code').value }) })
+    settingsAhead = null // 로그인 전에 받아 둔 것은 비어 있다
     showApp()
   } catch (e) { $('#gate-err').textContent = e.message }
 }
 $('#code').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('#enter').click() })
 
+loadAhead() // 이미 들어와 있으면 확인을 기다리지 않고 같이 받는다
 fetch('/api/session').then((r) => r.json()).then((d) => d.ok ? showApp() : showGate()).catch(showGate)
 </script>
 </body>
