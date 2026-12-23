@@ -653,19 +653,9 @@
   .go { font-size: 13.5px; }
   .muted, .empty { color: #6f746a; }
   .statusbar { background: none; border: none; padding: 0 2px; font-size: 13px; }
-  .statusbar summary { cursor: pointer; }
-  .statusbar details > div { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; padding: 8px 0 2px; }
   .hit { font-size: 13px; font-weight: 700; color: var(--accent); white-space: nowrap; }
   .hit-low { color: var(--ink-faint); font-weight: 500; }
   .shaftnote { margin: 0 0 12px; font-size: 13.5px; color: var(--ink-soft); }
-  .fbox > summary { cursor: pointer; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface);
-    padding: 7px 13px; font-size: 13.5px; list-style: none; white-space: nowrap; }
-  .fbox > summary::-webkit-details-marker { display: none; }
-  .fbox[open] { flex: 1 0 100%; }
-  .fbox[open] > summary { display: inline-block; }
-  .fbox-in { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; padding: 12px;
-    border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
-  .fbox .fstrip { flex-wrap: wrap; overflow: visible; }
   .tsel { border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: var(--ink-soft);
     font-size: 12.5px; padding: 4px 8px; max-width: 150px; }
   .mgrp { font-size: 17px; margin: 26px 0 10px; }
@@ -676,23 +666,19 @@
   @media (min-width: 769px) {
     .wrap { max-width: 1040px; }
     .metrics { flex: 0 1 auto; min-width: 0; align-items: center; gap: 8px; }
-    .fbox { position: relative; }
   }
   @media (max-width: 1179px) { .btn .lbl, .det-acts .lbl { display: inline; } }
   @media (max-width: 768px) {
-    .fbox > summary { min-height: 44px; display: inline-flex; align-items: center; }
     .tsel { min-height: 44px; font-size: 14px; }
     .row-v .tools { flex-wrap: nowrap; justify-content: flex-end; overflow: visible; }
     .metrics { flex: 1 1 0%; width: auto; order: 0; flex-wrap: wrap; }
     .metrics { align-items: center; } .shaft { padding: 7px 11px; }
-    .statusbar summary { min-height: 36px; padding-top: 7px; list-style: none; }
     .sec-box > summary { min-height: 44px; }
   }
   @media (max-width: 640px) {
     .title { font-size: 15px; } .sub { font-size: 12.5px; }
     .filters { flex-wrap: wrap; }
     .tools .btn-sm { font-size: 14px; }
-    .fbox { flex: none; }
   }
   .vtopic { display: flex; gap: 20px; padding: 16px 0; border-bottom: 1px solid var(--line); }
   .vt-main { flex: 1; min-width: 0; }
@@ -756,40 +742,28 @@ const TARGETS = ['A', 'B', 'C', 'D', 'E']
 const SUB_OPTS = [['all', '구독자 전체'], ['small', '~5만'], ['mid', '5~30만'], ['large', '30만+']]
 const FMT_OPTS = [['long', '롱폼'], ['mid', '미드(1~3분)'], ['shorts', '쇼츠'], ['all', '길이 전체']]
 
-// 필터는 한 덩어리로 묶는다. 좁은 화면에서는 이 덩어리만 가로로 스크롤되고
-// 건수·CSV 버튼은 제자리에 남는다.
-let filterOpen = false
-let vqOpen = false
+// 필터는 접지 않고 늘 펼쳐 둔다. 좁은 화면에서는 다음 줄로 넘어간다.
 function filterBar(main = '', more = '') {
-  const n = [digFormat !== 'long', digGroup !== 'all', digSubs !== 'all', digPeriod !== 'all' && shaft === 'dig', showPicked]
-    .filter(Boolean).length
   return `
     ${main}
     <select id="f-channel" aria-label="채널">
       <option value="all">모든 채널</option>
       ${settings.channels.map((c) => `<option value="${esc(c.value)}" ${digChannel === c.value ? 'selected' : ''}>${c.dormant ? dormantMark(c.dormant) + ' ' : ''}${esc(c.label)}</option>`).join('')}
     </select>
-    <details class="fbox" ${filterOpen ? 'open' : ''}>
-      <summary>필터${n ? ` <b>${n}</b>` : ''} ▾</summary>
-      <div class="fbox-in">
-        <div class="fmt" role="group" aria-label="길이">
-          ${FMT_OPTS.map(([v, t]) => `<button class="fmt-b ${digFormat === v ? 'fmt-on' : ''}" data-fmt="${v}">${t}</button>`).join('')}
-        </div>
-        <select id="f-group" aria-label="그룹">
-          <option value="all">모든 그룹</option>
-          ${settings.groups.map((g) => `<option value="${esc(g.id)}" ${digGroup === g.id ? 'selected' : ''}>${esc(g.icon)} ${esc(g.name)}</option>`).join('')}
-        </select>
-        <select id="f-subs" aria-label="구독자">
-          ${SUB_OPTS.map(([v, t]) => `<option value="${v}" ${digSubs === v ? 'selected' : ''}>${t}</option>`).join('')}
-        </select>
-        ${more}
-      </div>
-    </details>`
+    <div class="fmt" role="group" aria-label="길이">
+      ${FMT_OPTS.map(([v, t]) => `<button class="fmt-b ${digFormat === v ? 'fmt-on' : ''}" data-fmt="${v}">${t}</button>`).join('')}
+    </div>
+    <select id="f-group" aria-label="그룹">
+      <option value="all">모든 그룹</option>
+      ${settings.groups.map((g) => `<option value="${esc(g.id)}" ${digGroup === g.id ? 'selected' : ''}>${esc(g.icon)} ${esc(g.name)}</option>`).join('')}
+    </select>
+    <select id="f-subs" aria-label="구독자">
+      ${SUB_OPTS.map(([v, t]) => `<option value="${v}" ${digSubs === v ? 'selected' : ''}>${t}</option>`).join('')}
+    </select>
+    ${more}`
 }
 
 function wireFilters() {
-  const box = document.querySelector('.fbox')
-  if (box) box.ontoggle = () => { filterOpen = box.open }
   const bind = (id, fn) => { const el = $(id); if (el) el.onchange = (e) => { fn(e.target.value); render() } }
   bind('#f-sort', (v) => { digSort = v })
   bind('#f-period', (v) => { digPeriod = v })
@@ -2183,8 +2157,7 @@ async function renderVqn(panel) {
         .map(([v, t]) => `<option value="${v}" ${vq.min === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`}
       ${vq.status === 'pick' && d.rows.length && d.hub_url
         ? '<button class="btn btn-sm" id="vq-send">📤 취재 허브로 보내기</button>' : ''}
-      <details class="fbox" ${vqOpen ? 'open' : ''}><summary>필터·찾기${picked ? ' <b>켜짐</b>' : ''} ▾</summary><div class="fbox-in">
-${vqnPick('sector', '모든 분야', d.facets.sector)}
+      ${vqnPick('sector', '모든 분야', d.facets.sector)}
       ${vqnPick('country', '모든 나라', d.facets.country)}
       ${vqnPick('content', '모든 내용', d.facets.content)}
       ${cc ? vqnPick('shot', '모든 촬영', d.facets.shot) : ''}
@@ -2196,7 +2169,6 @@ ${vqnPick('sector', '모든 분야', d.facets.sector)}
         : `🔎 ${aim ? `${esc(aim)}만 ` : ''}지금 찾기 (${runN ? `약 ${fmt(runN * 102)}유닛` : '맞는 검색어 없음'})`}</button>
       ${d.hub_key ? `<a class="btn-ghost btn-sm" style="text-decoration:none" href="${esc(vqnConnectLink(d))}" target="_blank" rel="noopener noreferrer"
         title="취재 허브의 유튜브 목록에서도 같은 영상을 봅니다">🔗 허브에서 보기</a>` : ''}
-      </div></details>
     </div>
     <p class="muted" style="margin:0 0 8px"><span data-count="${d.total}">${d.total}건</span> · ${cc
       ? '조회수와 상관없이 HD 이상이고 장면이 쓸만해 보이는 것부터. 직접 찍은 영상인지는 확인하고 쓰세요.'
@@ -2234,8 +2206,6 @@ ${vqnPick('sector', '모든 분야', d.facets.sector)}
   })
   panel.querySelectorAll('[data-vqf]').forEach((s) => { s.onchange = () => go({ [s.dataset.vqf]: s.value }) })
   wireRows(panel) // [⋯] 상세 줄
-  const vbox = panel.querySelector('.fbox')
-  vbox.ontoggle = () => { vqOpen = vbox.open }
   if (picked) $('#vq-clear').onclick = () => go(VQ_NONE)
   $('#vq-sort').onchange = (e) => go({ sort: e.target.value })
   if ($('#vq-min')) $('#vq-min').onchange = (e) => go({ min: e.target.value })
@@ -3111,12 +3081,7 @@ async function refreshStatus() {
           { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
       : '없음'
 
-    const open = el.querySelector('details')?.open
-    const trouble = s.last_run?.aborted === 'quota' ? '사용량이 다 차서 멈췄어요'
-      : s.last_run?.errors ? `모으다가 오류 ${s.last_run.errors}건이 났어요` : pct >= 90 ? '오늘 사용량이 거의 찼어요' : ''
-    el.innerHTML = `<details ${open ? 'open' : ''}><summary>${s.collecting
-      ? '<span class="st-live">지금 모으는 중이에요</span>' : `<b>${esc(at)}</b>에 모았어요`}
-      · 영상 ${fmt(s.total_videos)}개${trouble ? ` · <span class="st-danger"><b>${trouble}</b></span>` : ''} <span class="muted" style="text-decoration:underline">자세히</span></summary><div>
+    el.innerHTML = `
       <span class="st">${s.collecting
         ? '<span class="dot"></span><span class="st-live">수집 중...</span>'
         : `⏱ 마지막 수집 <b>${esc(at)}</b>`}</span>
@@ -3133,8 +3098,7 @@ async function refreshStatus() {
         ? `<span class="st st-danger" title="${esc(s.quota_note ?? '')}">
              <b>할당량 초과로 중단</b> · 태평양 자정(한국 오후 4~5시경) 리셋 후 재시도</span>` : ''}
       ${s.last_run?.errors
-        ? `<span class="st st-warn"><b>최근 수집 오류 ${s.last_run.errors}건</b></span>` : ''}
-    </div></details>`
+        ? `<span class="st st-warn"><b>최근 수집 오류 ${s.last_run.errors}건</b></span>` : ''}`
     clearTimeout(statusTimer)
     statusTimer = setTimeout(refreshStatus, s.collecting ? 5000 : 60000)
   } catch {
