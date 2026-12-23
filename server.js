@@ -4160,6 +4160,19 @@ async function shouldCollectOnBoot() {
   return (data ?? []).length === 0
 }
 
+// 서버와 DB 사이가 얼마나 먼지 켜질 때 한 번 재서 남긴다. 화면 속도는 대부분 이 값이 정한다.
+async function logDbDistance() {
+  const ms = []
+  for (let i = 0; i < 6; i++) {
+    const started = Date.now()
+    const { error } = await supabase.from('yt_groups').select('id').limit(1)
+    if (error) return console.warn(`[db] 왕복 시간 재기 실패: ${error.message}`)
+    ms.push(Date.now() - started)
+  }
+  // 첫 번째는 연결을 새로 맺는 시간이 섞여 있어 따로 적는다
+  console.log(`[db] 왕복 ${Math.min(...ms.slice(1))}~${Math.max(...ms.slice(1))}ms (첫 연결 ${ms[0]}ms)`)
+}
+
 // 테스트에서 require 할 때는 서버를 띄우지 않는다 (포트 점유·크론 등록 없이 순수 함수만 꺼내 쓰려고).
 module.exports = { parseChannelInput, decodePercent }
 
@@ -4167,6 +4180,8 @@ if (require.main !== module) return
 
 app.listen(PORT, () => {
   console.log(`[server] http://localhost:${PORT}`)
+
+  logDbDistance()
 
   // 첫 화면이 기다리지 않게 활력·휴면을 미리 만들어 둔다
   refreshDerivedInBackground()
