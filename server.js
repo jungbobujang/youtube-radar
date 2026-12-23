@@ -4207,6 +4207,7 @@ app.listen(PORT, () => {
     refreshPickComments().catch((err) => console.error('[comments] 주간 갱신 실패:', err.message))
   }, { timezone: COLLECT_TZ })
 
+  vqn.seedTerms().catch((err) => console.error('[vqn] 검색어 넣기 실패:', err.message))
   // 📺 VQN — 매일 아침, 정규 수집이 끝난 뒤 남은 할당량으로 돈다
   cron.schedule(VQN.CRON, () => {
     vqn.daily().catch((err) => console.error('[vqn] 매일 찾기 실패:', err.message))

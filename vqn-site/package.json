@@ -10,7 +10,7 @@
   "scripts": {
     "start": "node server.js",
     "dev": "node --env-file=.env server.js",
-    "check": "node --check server.js && node --check vqn.js && node --check vqn-tags.js"
+    "check": "node --check server.js && node --check vqn.js && node --check vqn-tags.js && node --check vqn-rank.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0",

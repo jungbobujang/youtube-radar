@@ -457,7 +457,8 @@ DB 가 멀어 한 번 다녀오는 데만 0.3~1초가 걸립니다. 자주 여�
 | `GET  /api/hot` | 💎 광산 › HOT 네 칸 (뜨는 주제·추천 채널·해외 광맥·휴면 광산) · 📥 브리핑 요약도 이걸 씁니다 |
 | `POST /api/hot/prospect` | 🔥 지금 탐사 (검색 1건당 100유닛) |
 | `POST /api/audition` | 🤖 예심 다시 돌리기 (`?dry=1` 이면 세어만 봄) |
-| `GET  /api/vqn` | 💎 광산 › VQN — 분야별 소재·CC BY 화면 (`lane`, `status`, `sort`, `offset`, 분류 `sector`·`country`·`content`·`shot`·`length`·`year`) |
+| `GET  /api/vqn` | 💎 광산 › VQN — 분야별 소재·CC BY 화면 (`lane`, `status`, `sort`, `min`, `topic`, `offset`, 분류 `sector`·`country`·`content`·`shot`·`length`·`year`) |
+| `GET  /api/vqn/topics` | 💎 광산 › VQN — 여러 채널에서 터진 꾸준한 주제와 공통점 |
 | `POST /api/vqn/run` | 📺 지금 찾기 (검색어 5개 · 약 510유닛, `sector`·`country` 로 좁히기) |
 | `POST /api/vqn/status` · `/api/vqn/sent` | 담기·제외 · 허브로 보냄 표시 |
 | `POST /api/vqn/terms` · `/api/vqn/terms/:id/toggle` | 검색어 추가 · 켜기/끄기 |
@@ -672,11 +673,17 @@ alter table public.yt_comments enable row level security; -- 정책 없음 = 서
 
 | 칸 | 무엇 | 조건 |
 |---|---|---|
-| 🔥 소재 | 최근 1년 · 4~20분 영상 | 조회수가 구독자 수 이상 (구독자를 모르면 5만 이상) |
-| 🎬 CC BY 화면 | 2025년 이후 · HD | `videos.list` 의 `status.license` 가 `creativeCommon` |
+| 🔥 소재 | 최근 3년 · 4~20분 영상 | 조회 10만 이상이면서 구독자 수 이상. 100만 이상이면 구독자의 0.3배부터 |
+| 📚 꾸준한 주제 | 소재에서 뽑은 주제 | 서로 다른 채널 3곳 이상, 영상 4개 이상 |
+| 🎬 CC BY 화면 | 2025년 이후 · HD | `videos.list` 의 `status.license` 가 `creativeCommon`. 조회수는 보지 않음 |
 
 - 매일 07:30(한국 시간)에 소재 20개 + CC BY 10개를 오래 안 돌린 검색어부터 돌립니다.
   검색어 1개 = 약 102유닛. 숫자는 `vqn.js` 의 `VQN` 상수에서 고칩니다.
+- 무엇을 보이고 어떤 순서로 놓을지는 `vqn-rank.js` 가 정합니다. 기준에 안 맞는 예전 영상은 지우지 않고 숨기며,
+  `전부 보기` 로 볼 수 있습니다. 담거나 제외한 영상은 거르지 않습니다. `vqn-site/vqn-rank.js` 와 똑같이 두세요.
+- 꾸준한 주제는 제목에 주제 이름이 들어간 영상만 세어 **언제나 / 때 되면(두 달에 절반 이상, 두 해 이상) / 요즘(90일에 60%)** 으로 나눕니다.
+  공통점(함께 나오는 말·제목 특징·길이)은 제목 글자로 센 것이라 참고용입니다.
+- 환경변수 `VQN_SEED_TERMS`(`[["분야","주제","검색어"], …]`)에 적은 검색어는 서버가 뜰 때 없는 것만 넣습니다.
 - 찾은 영상에는 나라·내용·촬영 꼬리표가 저절로 붙습니다(`vqn-tags.js`). 제목·채널 이름·검색어·설명의
   글자만 보므로 유닛을 쓰지 않고, 틀릴 수 있습니다. 규칙을 고치면 `TAG_VERSION` 을 올리세요 —
   서버가 뜬 뒤 VQN 칸을 처음 열 때 예전 영상까지 다시 붙입니다. `cc_flags` 에 함께 두므로 SQL 은 필요 없습니다.
