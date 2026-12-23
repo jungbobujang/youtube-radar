@@ -586,6 +586,7 @@ function refreshDerived() {
       const started = Date.now()
       const { trends, dormancy, videos } = await buildDerived()
       Object.assign(derived, { at: Date.now(), trends, dormancy })
+      dropScreens(0)
       console.log(`[metric] 활력·휴면 계산 완료 — 영상 ${videos}건 · ${Date.now() - started}ms`)
     } while (derivedAgain)
   })().finally(() => { derivedJob = null })
@@ -1515,6 +1516,7 @@ async function collect(opts = {}) {
     ...report
   }
   writeLastRun(lastRun) // 재시작해도 '마지막 수집' 이 남아 있게
+  dropScreens(0) // 새 영상과 예심 결과가 첫 화면에 바로 보이게
   console.log('[collect] 완료', JSON.stringify(lastRun))
   return lastRun
 }
@@ -2387,6 +2389,93 @@ function passesSubFilter(v, chans, key) {
 const app = express()
 app.use(express.json())
 
+// ---- 목록 미리 만들어 두기
+//
+// DB 가 멀어 한 번 다녀오는 데만 0.3~1초가 걸린다. 목록 하나에 몇 번씩 다녀오므로,
+// 자주 여는 목록은 만들어 둔 응답을 바로 주고 뒤에서 새로 만든다.
+//   - 담기·빼기·설정처럼 무언가 바꾸는 요청이 끝나면 전부 버린다 → 바꾼 것이 바로 보인다
+//   - 수집이나 활력 계산이 끝나도 버리고, 첫 화면에 쓰는 것은 바로 다시 만들어 둔다
+//   - DB 를 직접 고친 경우는 SCREEN_FRESH_MS 뒤에 연 다음 번부터 보인다
+const SCREEN_FRESH_MS = 60e3
+const SCREEN_MAX = 60 // 필터 조합이 끝없이 쌓이지 않게
+const SCREEN_WARM = [
+  '/api/settings',
+  '/api/picks?level=all&target=all',
+  '/api/hot?picked=0',
+  '/api/dig?period=all&sort=dig&group=all&channel=all&subs=all&format=long&picked=0',
+  '/api/fresh?group=all&channel=all&subs=all&format=long&picked=0'
+]
+const screenHandlers = new Map() // 경로 → 원래 처리 함수
+const screens = new Map()        // 주소 → { at, body }
+const screenJobs = new Map()     // 주소 → 만드는 중인 작업
+let screenGen = 0
+let screenTimer = null
+
+function buildScreen(url) {
+  if (screenJobs.has(url)) return screenJobs.get(url)
+  const gen = screenGen
+  const { pathname, searchParams } = new URL(url, 'http://localhost')
+  const job = new Promise((resolve, reject) => {
+    let code = 200
+    const res = {
+      status(c) { code = c; return this },
+      json(data) { resolve({ code, body: JSON.stringify(data) }) }
+    }
+    screenHandlers.get(pathname)({ query: Object.fromEntries(searchParams) }, res).catch(reject)
+  }).then((out) => {
+    // 만드는 사이에 무언가 바뀌었으면 이미 낡은 것이라 남기지 않는다
+    if (out.code === 200 && gen === screenGen) {
+      screens.delete(url)
+      screens.set(url, { at: Date.now(), body: out.body })
+      if (screens.size > SCREEN_MAX) screens.delete(screens.keys().next().value)
+    }
+    return out
+  }).finally(() => { if (screenJobs.get(url) === job) screenJobs.delete(url) })
+  screenJobs.set(url, job)
+  return job
+}
+
+function screen(pathname, handler) {
+  screenHandlers.set(pathname, handler)
+  app.get(pathname, requireAuth, async (req, res) => {
+    try {
+      const url = req.originalUrl
+      const hit = screens.get(url)
+      if (hit && Date.now() - hit.at > SCREEN_FRESH_MS) {
+        buildScreen(url).catch((err) => console.warn(`[screen] ${pathname} 새로 만들기 실패: ${err.message}`))
+      }
+      const out = hit ? { code: 200, body: hit.body } : await buildScreen(url)
+      res.status(out.code).type('json').send(out.body)
+    } catch (err) {
+      res.status(500).json({ error: err.message })
+    }
+  })
+}
+
+// 만들어 둔 목록을 버리고, 잠시 뒤 첫 화면에 쓰는 것을 다시 만들어 둔다.
+// 별을 연달아 누를 때마다 DB 를 훑지 않도록 마지막 변경에서 delay 만큼 쉬었다가 한 번만 만든다.
+function dropScreens(delay = 5000) {
+  screenGen++
+  screens.clear()
+  screenJobs.clear() // 만들던 것은 기다리던 쪽에만 주고, 새로 온 요청은 처음부터 다시 만든다
+  clearTimeout(screenTimer)
+  screenTimer = setTimeout(async () => {
+    for (const url of SCREEN_WARM) {
+      if (screens.has(url)) continue
+      try { await buildScreen(url) } catch (err) {
+        console.warn(`[screen] ${url} 미리 만들기 실패: ${err.message}`)
+      }
+    }
+  }, delay)
+  screenTimer.unref()
+}
+
+app.use('/api', (req, res, next) => {
+  const changes = !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.path !== '/login'
+  if (changes) res.on('finish', () => { if (res.statusCode < 400) dropScreens() })
+  next()
+})
+
 const COOKIE = 'yr_access'
 
 function readCookie(req, name) {
@@ -2486,7 +2575,7 @@ const onlyWatched = (rows) => (rows ?? []).filter((v) => !isOutsideWatch(v))
 const notHotQuery = (q) => q.or('source.is.null,source.not.like.hot:*')
 
 // 💎 발굴 — 채널 중앙값 대비 배율이 높은 과거 영상
-app.get('/api/dig', requireAuth, async (req, res) => {
+screen('/api/dig', async (req, res) => {
   try {
     const { period = 'all', channel = 'all', min = '3' } = req.query
     const now = Date.now()
@@ -2578,7 +2667,7 @@ app.get('/api/dig', requireAuth, async (req, res) => {
 })
 
 // 📡 신작 — 감시 채널의 최근 30일 영상
-app.get('/api/fresh', requireAuth, async (req, res) => {
+screen('/api/fresh', async (req, res) => {
   try {
     const { group = 'all', channel = 'all', subs = 'all', format = 'long' } = req.query
 
@@ -2627,7 +2716,7 @@ app.get('/api/fresh', requireAuth, async (req, res) => {
   }
 })
 
-app.get('/api/settings', requireAuth, async (req, res) => {
+screen('/api/settings', async (req, res) => {
   try {
     const [s, { data: chans }, { data: groups }] = await Promise.all([
       readSettings(),
@@ -3130,7 +3219,7 @@ app.post('/api/star', requireAuth, async (req, res) => {
 })
 
 // 🗂 후보함 — 담아 둔 것 전부. ❤️ 확정이 먼저, 그다음 담은 날짜 역순.
-app.get('/api/picks', requireAuth, async (req, res) => {
+screen('/api/picks', async (req, res) => {
   try {
     const ready = await pickColumnsReady()
     const { level = 'all', target = 'all' } = req.query
@@ -3237,7 +3326,7 @@ app.get('/api/picks', requireAuth, async (req, res) => {
 })
 
 // 🔥 HOT — 세 칸. 감시망 안 데이터로 만드는 칸은 할당량을 쓰지 않는다.
-app.get('/api/hot', requireAuth, async (req, res) => {
+screen('/api/hot', async (req, res) => {
   try {
     const since = new Date(Date.now() - HOT.TRENDING_DAYS * DAY).toISOString()
     // 서로 기다릴 필요가 없는 조회라 한꺼번에 보낸다
@@ -3956,25 +4045,30 @@ async function estimateDailyUnits() {
 // 상태바 — 마지막 수집·총 영상 수·오늘 쓴 할당량
 app.get('/api/status', requireAuth, async (req, res) => {
   try {
-    const { count } = await supabase
-      .from('yt_videos').select('video_id', { count: 'exact', head: true })
+    const [auditionOn, keptOn] = await Promise.all([auditionColumnsReady(), keptColumnReady()])
 
     // 🤖 예심 통과 후 검토를 기다리는 건수 (발굴 탭 배지에 쓴다)
-    let auditionPending = 0
-    if (await auditionColumnsReady()) {
-      let q = supabase
+    let pendingQuery = null
+    if (auditionOn) {
+      pendingQuery = supabase
         .from('yt_videos').select('video_id', { count: 'exact', head: true })
         .eq('auto_picked', true).eq('excluded', false)
         .or('pick_level.is.null,pick_level.eq.0')
       // 킵해 둔 것은 '검토 대기' 가 아니다
-      if (await keptColumnReady()) q = q.eq('kept', false)
-      const { count: n } = await q
-      auditionPending = n ?? 0
+      if (keptOn) pendingQuery = pendingQuery.eq('kept', false)
     }
+
+    const [{ count }, { count: waiting }, shared, estimate, dbLastRun] = await Promise.all([
+      supabase.from('yt_videos').select('video_id', { count: 'exact', head: true }),
+      pendingQuery ?? { count: 0 },
+      unitsTodayFromDb(),
+      estimateDailyUnits(),
+      lastRun ? null : lastCollectFromDb()
+    ])
+    const auditionPending = waiting ?? 0
 
     // DB 장부가 있으면 인스턴스 전부를 합산한 값, 없으면 이 인스턴스의 파일값
     const local = readUnitsFile()
-    const shared = await unitsTodayFromDb()
     const { units, by } = shared ?? local
 
     res.json({
@@ -3985,14 +4079,14 @@ app.get('/api/status', requireAuth, async (req, res) => {
       comment_units_today: Number(by?.comments) || 0,
       quota_note: QUOTA_NOTE,
       audition_pending: auditionPending,
-      estimate: await estimateDailyUnits(),
+      estimate,
       // 이 인스턴스 기록이 우선, 없으면 공유 장부에서 시각만이라도 찾아 온다
       last_run: lastRun
         ? {
             at: lastRun.at, ms: lastRun.ms, videos: lastRun.videos,
             units: lastRun.units, errors: lastRun.errors?.length ?? 0, aborted: lastRun.aborted ?? null
           }
-        : await lastCollectFromDb(),
+        : dbLastRun,
       total_videos: count ?? 0,
       units_today: units,
       quota_limit: QUOTA_LIMIT,
