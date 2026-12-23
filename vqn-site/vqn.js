@@ -1,22 +1,21 @@
 // ---------------------------------------------------------------- VQN 영상 찾기
 //
 // 분야별 검색어를 매일 나눠 돌려 두 가지를 모은다.
-//   소재(topic) — 최근 1년 안에 구독자 수보다 많이 본 영상 → 무엇이 통했나
+//   소재(topic) — 최근 3년 안에 크게 터진 영상 → 무엇이 통했나
 //   화면(cc)    — 크리에이티브 커먼즈(CC BY) 표시가 있는 영상 → 실제로 쓸 수 있을지 검토할 후보
 //
 // 표(yt_vqn_*)는 레이더에 붙어 있던 때 것을 그대로 쓴다. 만드는 SQL 은 저장소 TODO-SQL.md 0-J.
 const { timingSafeEqual } = require('crypto')
 const { TAG_VERSION, TAG_NAMES, tagsOf, tagValues, termCountries } = require('./vqn-tags')
+const { isBurst, burstScore, isUsable, sceneScore, hooksOf, steadyTopics } = require('./vqn-rank')
 
 const VQN = {
   CRON: '30 7 * * *',       // 07:30 KST. 한도가 리셋되기 전(16~17시)이라 그날 남은 몫을 쓴다
   SEARCH_LIMIT: 100,        // search.list 는 구글 프로젝트마다 하루 100번
   DAILY: { topic: 60, cc: 20 }, // 자동은 80번까지. 20번은 손으로 찾을 몫
   MANUAL: 5,                // '지금 찾기' 한 번에 돌릴 검색어 수
-  TOPIC_DAYS: 365,          // 소재 검색 기간
+  TOPIC_DAYS: 3 * 365,      // 소재 검색 기간. 해마다 되풀이되는 주제를 알아보려면 여러 해가 필요하다
   CC_AFTER: '2025-01-01',   // CC BY 검색 시작 날짜
-  OUTLIER_REACH: 1,         // 조회수 ÷ 구독자
-  OUTLIER_VIEWS: 50000,     // 구독자를 모를 때
   REFRESH_DAYS: 25,         // 유튜브 규칙: 받아 온 정보는 30일 안에 새로 고치거나 지운다
   REFRESH_MAX: 5000,        // 하루에 새로 고칠 영상 수 (50개당 2유닛)
   PAGE: 60,
@@ -45,17 +44,13 @@ function ccSignals(v) {
   return { flags: hit.map(([k]) => k), score }
 }
 
-const isOutlier = (v) => (v.subscribers
-  ? v.views / v.subscribers >= VQN.OUTLIER_REACH
-  : v.views >= VQN.OUTLIER_VIEWS)
-
 // 길이 묶음 [최소, 최대) 초
 const LENGTHS = { a: [0, 60], b: [60, 240], c: [240, 600], d: [600, 1200], e: [1200, null] }
 const lengthOf = (sec) => (sec == null ? null
   : Object.keys(LENGTHS).find((k) => sec >= LENGTHS[k][0] && (LENGTHS[k][1] == null || sec < LENGTHS[k][1])))
 const yearOf = (iso) => (iso ? String(new Date(Date.parse(iso) + 9 * 3600e3).getUTCFullYear()) : null) // 한국 시간
 
-// 고른 분류를 거른다. 목록(DB)과 건수(메모리)가 같은 뜻으로 거르도록 한 곳에서 읽는다.
+// 고른 분류만 읽는다. 모르는 값은 버린다.
 function readFilters(query) {
   const f = {}
   if (query.sector) f.sector = String(query.sector)
@@ -65,21 +60,9 @@ function readFilters(query) {
   return f
 }
 
-function applyFilters(q, f) {
-  if (f.sector) q = q.eq('sector', f.sector)
-  const tags = Object.entries(TAG_NAMES).filter(([key]) => f[key]).map(([key, [prefix]]) => `${prefix}:${f[key]}`)
-  if (tags.length) q = q.contains('cc_flags', tags)
-  if (f.length) {
-    const [min, max] = LENGTHS[f.length]
-    q = q.gte('duration_sec', min)
-    if (max != null) q = q.lt('duration_sec', max)
-  }
-  if (f.year) q = q.gte('published_at', `${f.year}-01-01T00:00:00+09:00`).lt('published_at', `${Number(f.year) + 1}-01-01T00:00:00+09:00`)
-  return q
-}
-
 // 선택지 옆 건수. 다른 칸에서 고른 것은 반영하고 자기 칸은 빼야, 바꿔 골랐을 때 나올 수와 같다.
 const FACETS = ['sector', ...Object.keys(TAG_NAMES), 'length', 'year']
+const fits = (it, f) => FACETS.every((k) => !f[k] || it[k].includes(f[k]))
 function countFacets(items, f) {
   const out = Object.fromEntries(FACETS.map((k) => [k, {}]))
   for (const it of items) {
@@ -167,27 +150,60 @@ function createVqn({
     return tagging
   }
 
+  // 목록을 거르고 줄 세우는 데 필요한 칸만 모두 읽어 둔다. 순서를 식으로 매기므로 DB 정렬로는 안 된다.
   async function facetItems(lane, status) {
     const key = `${lane}|${status}`
     const hit = facetCache.get(key)
     if (hit && Date.now() - hit.at < VQN.FACET_TTL) return hit.items
+    const at = Date.now()
     const items = []
-    for (let page = 0; page < VQN.FACET_PAGES; page++) {
-      let q = supabase.from('yt_vqn_videos').select('sector,cc_flags,duration_sec,published_at').eq('status', status)
+    const pageOf = async (page) => {
+      let q = supabase.from('yt_vqn_videos')
+        .select('video_id,title,channel_id,sector,keyword,cc_flags,cc_score,definition,duration_sec,published_at,first_seen_at,views,reach')
+        .eq('status', status)
       q = lane === 'cc' ? q.eq('license', 'creativeCommon') : q.eq('in_topic', true)
       const { data, error } = await q.order('video_id').range(page * 1000, page * 1000 + 999)
       if (error) throw error
-      for (const v of data) {
+      return data
+    }
+    for (let page = 0; page < VQN.FACET_PAGES; page += 5) {
+      const parts = await Promise.all([0, 1, 2, 3, 4].map((i) => pageOf(page + i)))
+      for (const v of parts.flat()) {
         const one = (x) => (x == null ? [] : [x])
+        const reach = v.reach == null ? null : Number(v.reach)
+        const it = {
+          ...v, reach, good: lane === 'cc' ? isUsable(v) : isBurst({ ...v, reach }),
+          score: lane === 'cc' ? sceneScore(v) : burstScore({ ...v, reach })
+        }
         items.push({
-          sector: one(v.sector), length: one(lengthOf(v.duration_sec)), year: one(yearOf(v.published_at)),
+          v: it, sector: one(v.sector), length: one(lengthOf(v.duration_sec)), year: one(yearOf(v.published_at)),
           ...Object.fromEntries(Object.entries(TAG_NAMES).map(([k, [prefix]]) => [k, tagValues(v.cc_flags, prefix)]))
         })
       }
-      if (data.length < 1000) break
+      if (parts[4].length < 1000) break
     }
-    facetCache.set(key, { at: Date.now(), items })
+    facetCache.set(key, { at, items })
     return items
+  }
+
+  // 꾸준한 주제. 제외한 영상은 빼고, 새로 찾은 것과 담은 것에서 크게 터진 것만 본다.
+  async function topics() {
+    const hit = facetCache.get('topics')
+    if (hit && Date.now() - hit.at < VQN.FACET_TTL) return hit.list
+    const at = Date.now()
+    const [fresh, picked, terms] = await Promise.all([
+      facetItems('topic', 'new'), facetItems('topic', 'pick'),
+      supabase.from('yt_vqn_terms').select('sector,keyword,term').eq('lane', 'topic').order('id')
+    ])
+    if (terms.error) throw terms.error
+    const names = new Map()
+    for (const t of terms.data) {
+      const name = t.keyword || t.term
+      if (!names.has(name)) names.set(name, { name, sector: t.sector })
+    }
+    const list = steadyTopics([...fresh, ...picked].filter((it) => it.v.good).map((it) => it.v), [...names.values()])
+    facetCache.set('topics', { at, list })
+    return list
   }
 
   // 분야·나라를 고르고 찾으면 거기에 맞는 검색어만 돌린다.
@@ -278,7 +294,7 @@ function createVqn({
     let videos = items.map((i) => shapeVideo(i, subs))
     videos = term.lane === 'cc'
       ? videos.filter((v) => v.license === 'creativeCommon') // 검색 결과를 믿지 않고 한 번 더 확인
-      : videos.filter((v) => isOutlier(v) && !EXCLUDE_RE.test(v.title))
+      : videos.filter((v) => isBurst(v) && !EXCLUDE_RE.test(v.title))
     return { found: videos.length, added: await save(videos, term) }
   }
 
@@ -407,6 +423,24 @@ function createVqn({
     }).sendStatus(204)
   })
 
+  const brief = (t) => (t ? { name: t.name, kind: t.kind, peak: t.peak, channels: t.channels } : null)
+
+  app.get('/api/vqn/topics', requireAuthOrHub, wrap(async (req, res) => {
+    await ensureTagged()
+    const list = await topics()
+    const items = [...await facetItems('topic', 'new'), ...await facetItems('topic', 'pick')]
+    const byId = new Map(items.map((it) => [it.v.video_id, it.v]))
+    res.json({
+      topics: list.map(({ ids, ...t }) => ({
+        ...t,
+        // 한 채널이 셋을 다 차지하면 '여러 채널에서 통했다'는 것이 안 보인다
+        top: ids.map((id) => byId.get(id)).filter(Boolean)
+          .filter((v, i, a) => a.findIndex((x) => x.channel_id === v.channel_id) === i).slice(0, 3)
+          .map((v) => ({ video_id: v.video_id, title: v.title, views: v.views, reach: v.reach, published_at: v.published_at }))
+      }))
+    })
+  }))
+
   app.get('/api/vqn', requireAuthOrHub, async (req, res) => {
     try {
       if (!(await tablesReady())) return res.json({ ready: false })
@@ -417,25 +451,39 @@ function createVqn({
       const filters = readFilters(req.query)
       await ensureTagged()
 
-      let q = supabase.from('yt_vqn_videos').select('*', { count: 'exact' }).eq('status', status)
-      q = lane === 'cc' ? q.eq('license', 'creativeCommon') : q.eq('in_topic', true)
-      q = applyFilters(q, filters)
-      if (req.query.sort === 'new') q = q.order('first_seen_at', { ascending: false })
-      else if (req.query.sort === 'views') q = q.order('views', { ascending: false })
-      else q = q.order(lane === 'cc' ? 'cc_score' : 'reach', { ascending: false, nullsFirst: false })
-      q = q.order('video_id').range(offset, offset + VQN.PAGE - 1)
+      // 새로 찾은 것은 기준에 맞는 것만 보인다. 담거나 제외한 것은 사람이 고른 것이라 거르지 않는다.
+      const min = ['50', '100', 'all'].includes(req.query.min) ? req.query.min : ''
+      const all = await facetItems(lane, status)
+      const steady = lane === 'topic' ? await topics() : []
+      const topic = req.query.topic ? steady.find((t) => t.name === req.query.topic) : null
+      const inTopic = topic && new Set(topic.ids)
+      const items = all.filter(({ v }) => (status !== 'new' || min === 'all' || v.good)
+        && (lane === 'cc' || !min || min === 'all' || v.views >= Number(min) * 1e4)
+        && (!inTopic || inTopic.has(v.video_id)))
+      const by = {
+        new: (a, b) => (a.first_seen_at < b.first_seen_at ? 1 : a.first_seen_at > b.first_seen_at ? -1 : 0),
+        views: (a, b) => b.views - a.views,
+        reach: (a, b) => (b.reach ?? -1) - (a.reach ?? -1)
+      }[req.query.sort] ?? ((a, b) => b.score - a.score)
+      const found = items.filter((it) => fits(it, filters)).map((it) => it.v)
+        .sort((a, b) => by(a, b) || (a.video_id < b.video_id ? -1 : 1))
+      const ids = found.slice(offset, offset + VQN.PAGE).map((v) => v.video_id)
+      const topicOf = new Map()
+      for (const t of steady) for (const id of t.ids) if (!topicOf.has(id)) topicOf.set(id, t)
 
-      const [list, terms, items, used, dailyOn] = await Promise.all([
-        q,
+      const [list, terms, used, dailyOn] = await Promise.all([
+        ids.length ? supabase.from('yt_vqn_videos').select('*').in('video_id', ids) : { data: [] },
         supabase.from('yt_vqn_terms').select('*').order('id'),
-        facetItems(lane, status), usageToday(), isDailyOn()
+        usageToday(), isDailyOn()
       ])
       for (const r of [list, terms]) if (r.error) throw r.error
 
       res.json({
-        ready: true, running, lane, status, total: list.count ?? 0, page: VQN.PAGE,
-        rows: list.data.map(({ description, ...v }) => ({
-          ...v, countries: tagValues(v.cc_flags, 'n'), contents: tagValues(v.cc_flags, 'c')
+        ready: true, running, lane, status, total: found.length, hidden: all.length - items.length, page: VQN.PAGE,
+        topic: topic?.name ?? null,
+        rows: ids.map((id) => list.data.find((v) => v.video_id === id)).filter(Boolean).map(({ description, ...v }) => ({
+          ...v, countries: tagValues(v.cc_flags, 'n'), contents: tagValues(v.cc_flags, 'c'),
+          ...(lane === 'topic' ? { hooks: hooksOf(v.title), steady: brief(topicOf.get(v.video_id)) } : {})
         })),
         facets: countFacets(items, filters),
         run_terms: terms.data.filter((t) => t.lane === lane && t.active && termFits(t, filters)).length,

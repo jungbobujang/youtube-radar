@@ -694,6 +694,13 @@
     .tools .btn-sm { font-size: 14px; }
     .fbox { flex: none; }
   }
+  .vtopic { display: flex; gap: 20px; padding: 16px 0; border-bottom: 1px solid var(--line); }
+  .vt-main { flex: 1; min-width: 0; }
+  .vt-side { flex: 0 0 210px; display: flex; flex-direction: column; gap: 6px; }
+  .vt-bars { display: flex; gap: 3px; height: 50px; align-items: stretch; }
+  .vt-top a { color: var(--ink); }
+  .vt-top { margin: 8px 0 0; padding-left: 18px; font-size: 14px; overflow-wrap: anywhere; }
+  @media (max-width: 720px) { .vtopic { flex-direction: column; gap: 10px; } .vt-side { flex-basis: auto; } }
 </style>
 </head>
 <body>
@@ -2015,7 +2022,7 @@ function wireLazy(panel) {
 // ---------------------------------------------------------------- 📺 VQN 갱도
 
 const VQ_NONE = { sector: '', country: '', content: '', shot: '', length: '', year: '' }
-const vq = { lane: 'topic', status: 'new', ...VQ_NONE, sort: 'best', offset: 0 }
+const vq = { lane: 'topic', status: 'new', ...VQ_NONE, topic: '', min: '', sort: 'best', offset: 0 }
 const VQ_LENGTH = { a: '1분 미만', b: '1~4분', c: '4~10분', d: '10~20분', e: '20분 이상' }
 
 // 고르는 칸 하나. 지금 있는 것만 건수와 함께 보이고, 고른 값은 0건이어도 남겨 풀 수 있게 한다.
@@ -2034,10 +2041,19 @@ const VQ_FLAG = {
   news: ['m-sat', '📺 방송 이름'], reup: ['m-sat', '♻️ 재업로드 의심']
 }
 
+// 📚 꾸준한 주제. 언제 통하는 주제인지 한마디로 붙인다.
+const VQ_KIND = { always: '언제나', season: '때 되면', now: '요즘', watch: '지켜보는 중' }
+const vqKind = (t) => (t.kind === 'season' ? `${t.peak.map((m) => `${m}월`).join('·')}에 몰림` : VQ_KIND[t.kind])
+const vqWhy = (v) => [
+  v.subscribers && v.subscribers < 50000 && v.reach >= 5 ? `구독자 ${fmt(v.subscribers)}명 채널` : '',
+  v.steady ? `'${v.steady.name}' 주제로 ${v.steady.channels}개 채널이 터짐 (${vqKind(v.steady)})` : '',
+  v.hooks?.length ? `제목: ${v.hooks.join(', ')}` : ''
+].filter(Boolean)
+
 function vqnRow(v) {
   const cc = v.license === 'creativeCommon'
   const chips = [
-    v.reach != null ? `<span class="hit" title="조회수 ÷ 구독자 수">구독자의 ${ratio(v.reach)}배</span>` : '',
+    !cc && v.reach != null ? `<span class="hit" title="조회수 ÷ 구독자 수">구독자의 ${ratio(v.reach)}배</span>` : '',
     cc ? '<span class="m m-fresh">CC BY</span>' : '',
     ...(cc ? (v.cc_flags ?? []).map((f) => VQ_FLAG[f] ? `<span class="m ${VQ_FLAG[f][0]}">${VQ_FLAG[f][1]}</span>` : '') : []),
     v.sent_at ? '<span class="m">📤 보냄</span>' : ''
@@ -2057,7 +2073,56 @@ function vqnRow(v) {
       !v.countries?.length || v.countries[0] === '미확인' ? '' : `🌏 ${v.countries.map(esc).join('·')}`,
       !v.contents?.length || v.contents[0] === '미확인' ? '' : v.contents.map(esc).join(', '),
       `${esc(v.sector)}${v.keyword ? ` › ${esc(v.keyword)}` : ''}`
-    ].filter(Boolean).join(' &nbsp;|&nbsp; ')}</span></div>`
+    ].filter(Boolean).join(' &nbsp;|&nbsp; ')}</span></div>${vqWhy(v).length
+      ? `<div class="sub"><span>💡 ${vqWhy(v).map(esc).join(' · ')}</span></div>` : ''}`
+  })
+}
+
+function vqnTopic(t) {
+  const max = Math.max(...t.months)
+  const bars = t.months.map((n, i) => `<span title="${i + 1}월 ${n}개" style="flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:2px;font-size:10px">
+    <i style="width:100%;height:${n ? Math.max(3, Math.round(n / max * 34)) : 1}px;background:currentColor;opacity:${n ? (n === max ? 0.85 : 0.4) : 0.15};border-radius:2px"></i>${i + 1}</span>`).join('')
+  const same = [
+    t.words.length ? `같이 나오는 말: <b>${t.words.map(esc).join(', ')}</b>` : '',
+    t.off_words.length ? `다른 달에 터질 때 나온 말: <b>${t.off_words.map(esc).join(', ')}</b>` : '',
+    t.hooks.length ? `제목 특징: <b>${t.hooks.map(([n, r]) => `${esc(n)} ${r}%`).join(', ')}</b>` : '',
+    t.median_sec ? `길이는 보통 <b>${Math.round(t.median_sec / 60)}분</b>` : '',
+    t.small ? `구독자 5만 명이 안 되는 채널도 <b>${t.small}곳</b> 터짐` : ''
+  ].filter(Boolean)
+  return `<div class="vtopic">
+    <div class="vt-main">
+      <div><b style="font-size:16px">${esc(t.name)}</b> <span class="m ${t.kind === 'always' || t.kind === 'season' ? 'm-fresh' : ''}">${vqKind(t)}</span> <span class="muted">${esc(t.sector)}</span></div>
+      <div class="sub"><span>채널 <b>${t.channels}곳</b>에서 영상 ${t.videos}개 · 보통 ${shortNum(t.median_views)}회 · ${t.years.length > 1 ? `${t.years[0]}~${t.years.at(-1)}년` : `${t.years[0]}년`}</span></div>
+      ${same.map((x) => `<div class="sub"><span>${x}</span></div>`).join('')}
+      <ul class="vt-top">${t.top.map((v) => `<li><a href="https://www.youtube.com/watch?v=${esc(v.video_id)}" target="_blank" rel="noopener noreferrer">${esc(v.title)}</a> <span class="muted">${shortNum(v.views)}회</span></li>`).join('')}</ul>
+    </div>
+    <div class="vt-side"><div class="vt-bars" role="img" aria-label="터진 영상이 올라온 달">${bars}</div><div class="muted" style="font-size:11px;text-align:center">올라온 달</div>
+      <button class="btn-ghost btn-sm" data-vtopic="${esc(t.name)}">영상 보기</button></div>
+  </div>`
+}
+
+const vqnLanes = () => `<div class="fmt">${[['topic', '🔥 소재'], ['steady', '📚 꾸준한 주제'], ['cc', '🎬 CC BY 화면']].map(([v, t]) =>
+  `<button class="fmt-b ${vq.lane === v ? 'fmt-on' : ''}" data-vq="lane|${v}">${t}</button>`).join('')}</div>`
+
+let vqKindOnly = ''
+async function renderVqnTopics(panel) {
+  const { topics } = await api('/api/vqn/topics')
+  const count = (k) => topics.filter((t) => t.kind === k).length
+  if (vqKindOnly && !count(vqKindOnly)) vqKindOnly = ''
+  const list = topics.filter((t) => !vqKindOnly || t.kind === vqKindOnly)
+  panel.innerHTML = `${shaftBar()}
+    <div class="filters" style="flex-wrap:wrap">${vqnLanes()}
+      <div class="fmt">${[['', '전체'], ...Object.entries(VQ_KIND)].filter(([k]) => !k || count(k)).map(([k, t]) =>
+        `<button class="fmt-b ${vqKindOnly === k ? 'fmt-on' : ''}" data-vkind="${k}">${t} ${k ? count(k) : topics.length}</button>`).join('')}</div></div>
+    <p class="muted" style="margin:0 0 8px">서로 다른 채널 3곳 이상에서 조회 10만을 넘긴 주제예요. 여러 채널에서 통한 것이 위에 와요.</p>
+    ${list.map(vqnTopic).join('') || '<p class="empty">아직 자료가 모자라요. 매일 아침 찾은 영상이 쌓이면 나타나요.</p>'}`
+  wireShafts(panel)
+  panel.querySelectorAll('[data-vkind]').forEach((b) => { b.onclick = () => { vqKindOnly = b.dataset.vkind; render() } })
+  panel.querySelectorAll('[data-vtopic]').forEach((b) => {
+    b.onclick = () => { window.scrollTo({ top: 0 }); Object.assign(vq, VQ_NONE, { lane: 'topic', status: 'new', min: '', topic: b.dataset.vtopic, sort: 'best', offset: 0 }); render() }
+  })
+  panel.querySelectorAll('[data-vq]').forEach((b) => {
+    b.onclick = () => { Object.assign(vq, VQ_NONE, { lane: b.dataset.vq.split('|')[1], topic: '', min: '', sort: 'best', offset: 0 }); render() }
   })
 }
 
@@ -2082,6 +2147,7 @@ function toCode(value) {
 }
 
 async function renderVqn(panel) {
+  if (vq.lane === 'steady') return renderVqnTopics(panel)
   const q = new URLSearchParams(vq)
   const d = await api(`/api/vqn?${q}`)
   if (!d.ready) {
@@ -2105,12 +2171,16 @@ async function renderVqn(panel) {
   panel.innerHTML = `
     ${shaftBar()}
     <div class="filters" style="flex-wrap:wrap">
-      <div class="fmt">${seg('lane', [['topic', '🔥 소재'], ['cc', '🎬 CC BY 화면']])}</div>
+      ${vqnLanes()}
       <div class="fmt">${seg('status', [['new', '새로 찾음'], ['pick', '⭐ 담은 것'], ['skip', '제외']])}</div>
     </div>
     <div class="filters" style="flex-wrap:wrap">
-      <select id="vq-sort">${[['best', cc ? '쓰기 좋은 순' : '많이 터진 순'], ['new', '새로 찾은 순'], ['views', '조회수 순']]
+      ${vq.topic ? `<button class="btn-ghost btn-sm" id="vq-untopic">📚 ${esc(vq.topic)} ✕</button>` : ''}
+      <select id="vq-sort">${[['best', cc ? '쓰기 좋은 순' : '크게 터진 순'], ['new', '새로 찾은 순'], ...(cc ? [] : [['views', '조회수 순'], ['reach', '구독자 대비 순']])]
         .map(([v, t]) => `<option value="${v}" ${vq.sort === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      ${vq.status !== 'new' ? '' : `<select id="vq-min">${(cc ? [['', '쓸만한 것만'], ['all', '전부 보기']]
+        : [['', '조회 10만 이상'], ['50', '조회 50만 이상'], ['100', '조회 100만 이상'], ['all', '전부 보기']])
+        .map(([v, t]) => `<option value="${v}" ${vq.min === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`}
       ${vq.status === 'pick' && d.rows.length && d.hub_url
         ? '<button class="btn btn-sm" id="vq-send">📤 취재 허브로 보내기</button>' : ''}
       <details class="fbox" ${vqOpen ? 'open' : ''}><summary>필터·찾기${picked ? ' <b>켜짐</b>' : ''} ▾</summary><div class="fbox-in">
@@ -2129,9 +2199,10 @@ ${vqnPick('sector', '모든 분야', d.facets.sector)}
       </div></details>
     </div>
     <p class="muted" style="margin:0 0 8px"><span data-count="${d.total}">${d.total}건</span> · ${cc
-      ? 'CC BY 는 업로더가 고른 표시라, 직접 찍은 영상인지 확인한 뒤에 써야 해요.'
-      : '최근 1년, 4~20분 영상 중 구독자 수보다 많이 본 것. 남의 영상이라 기획 참고로만 봅니다.'}</p>
-    ${d.rows.length ? d.rows.map(vqnRow).join('') : `<p class="empty">${picked ? '고른 분류에 맞는 영상이 없어요.' : vq.status === 'new'
+      ? '조회수와 상관없이 HD 이상이고 장면이 쓸만해 보이는 것부터. 직접 찍은 영상인지는 확인하고 쓰세요.'
+      : '최근 3년, 4~20분 영상 중 조회 10만을 넘고 구독자보다 많이 본 것 (100만 이상이면 큰 채널도). 기획 참고로만 봅니다.'}${
+      d.hidden ? ` · 기준에 안 맞는 ${fmt(d.hidden)}건은 숨김` : ''}</p>
+    ${d.rows.length ? d.rows.map(vqnRow).join('') : `<p class="empty">${picked || d.hidden ? '고른 조건에 맞는 영상이 없어요.' : vq.status === 'new'
       ? '아직 찾은 영상이 없어요. 매일 아침 7시 30분에 돌고, [지금 찾기]로 바로 돌릴 수도 있어요.'
       : '여기에 해당하는 영상이 없어요.'}</p>`}
     ${pages > 1 ? `<div class="filters" style="margin-top:12px">
@@ -2158,7 +2229,7 @@ ${vqnPick('sector', '모든 분야', d.facets.sector)}
   panel.querySelectorAll('[data-vq]').forEach((b) => {
     b.onclick = () => {
       const [k, v] = b.dataset.vq.split('|')
-      go({ [k]: v, ...(k === 'lane' ? VQ_NONE : {}) })
+      go({ [k]: v, ...(k === 'lane' ? { ...VQ_NONE, topic: '', min: '', sort: 'best' } : {}) })
     }
   })
   panel.querySelectorAll('[data-vqf]').forEach((s) => { s.onchange = () => go({ [s.dataset.vqf]: s.value }) })
@@ -2167,6 +2238,8 @@ ${vqnPick('sector', '모든 분야', d.facets.sector)}
   vbox.ontoggle = () => { vqOpen = vbox.open }
   if (picked) $('#vq-clear').onclick = () => go(VQ_NONE)
   $('#vq-sort').onchange = (e) => go({ sort: e.target.value })
+  if ($('#vq-min')) $('#vq-min').onchange = (e) => go({ min: e.target.value })
+  if (vq.topic) $('#vq-untopic').onclick = () => go({ topic: '' })
   panel.querySelectorAll('[data-vpage]').forEach((b) => {
     b.onclick = () => { window.scrollTo({ top: 0 }); go({ offset: vq.offset + Number(b.dataset.vpage) * d.page }) }
   })

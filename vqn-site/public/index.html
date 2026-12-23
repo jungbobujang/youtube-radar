@@ -63,6 +63,12 @@
   #gate form { display: flex; gap: 8px; }
   .err { color: var(--danger); font-size: 14px; min-height: 1.6em; }
 
+  .vtopic { display: flex; gap: 20px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px; margin-bottom: 8px; }
+  .vt-main { flex: 1; min-width: 0; }
+  .vt-side { flex: 0 0 210px; display: flex; flex-direction: column; gap: 6px; }
+  .vt-bars { display: flex; gap: 3px; height: 50px; align-items: stretch; }
+  .vt-top { margin: 8px 0 0; padding-left: 18px; font-size: 14px; overflow-wrap: anywhere; }
+  @media (max-width: 720px) { .vtopic { flex-direction: column; gap: 10px; } .vt-side { flex-basis: auto; } }
   @media (max-width: 720px) {
     .row { flex-wrap: wrap; }
     .th { flex-basis: 112px; }
@@ -88,12 +94,14 @@
 const $ = (s, el = document) => el.querySelector(s)
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 const NONE = { sector: '', country: '', content: '', shot: '', length: '', year: '' }
-const view = { lane: 'topic', status: 'new', ...NONE, sort: 'best', offset: 0 }
+const FRESH = { ...NONE, topic: '', min: '', sort: 'best' }
+const view = { lane: 'topic', status: 'new', ...FRESH, sort: 'best', offset: 0 }
 const LENGTH = { a: '1분 미만', b: '1~4분', c: '4~10분', d: '10~20분', e: '20분 이상' }
 const FLAG = { self: ['ok', '직접 촬영한 듯'], orig: ['ok', '원본 받기 링크'], news: ['warn', '방송 이름 있음'], reup: ['warn', '다시 올린 영상일 수 있음'] }
 let data = null
 let turn = 0
 let termsOpen = false
+let kindOnly = ''
 
 async function api(path, body) {
   const res = await fetch(path, body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : undefined)
@@ -140,6 +148,42 @@ function pick(key, all, names) {
 const seg = (key, defs) => `<div class="seg">${defs.map(([v, t]) =>
   `<button data-seg="${key}|${v}" aria-pressed="${view[key] === v}">${t}</button>`).join('')}</div>`
 
+// 언제 통하는 주제인지 한마디로 붙인다.
+const KIND = { always: '언제나', season: '때 되면', now: '요즘', watch: '지켜보는 중' }
+const kindOf = (t) => (t.kind === 'season' ? `${t.peak.map((m) => `${m}월`).join('·')}에 몰림` : KIND[t.kind])
+const reasons = (v) => [
+  v.subscribers && v.subscribers < 50000 && v.reach >= 5 ? `구독자 ${num(v.subscribers)}명 채널` : '',
+  v.steady ? `'${v.steady.name}' 주제로 ${v.steady.channels}개 채널이 터짐 (${kindOf(v.steady)})` : '',
+  v.hooks?.length ? `제목: ${v.hooks.join(', ')}` : ''
+].filter(Boolean).join(' · ')
+
+function topicCard(t) {
+  const max = Math.max(...t.months)
+  const bars = t.months.map((n, i) => `<span title="${i + 1}월 ${n}개" style="flex:1;display:flex;flex-direction:column;justify-content:flex-end;align-items:center;gap:2px;font-size:10px;line-height:1.2"><i style="width:100%;height:${n ? Math.max(3, Math.round(n / max * 34)) : 1}px;background:var(--blue);opacity:${n ? (n === max ? 1 : 0.45) : 0.2};border-radius:2px"></i>${i + 1}</span>`).join('')
+  const same = [
+    t.words.length ? `같이 나오는 말: <b>${t.words.map(esc).join(', ')}</b>` : '',
+    t.off_words.length ? `다른 달에 터질 때 나온 말: <b>${t.off_words.map(esc).join(', ')}</b>` : '',
+    t.hooks.length ? `제목 특징: <b>${t.hooks.map(([n, r]) => `${esc(n)} ${r}%`).join(', ')}</b>` : '',
+    t.median_sec ? `길이는 보통 <b>${Math.round(t.median_sec / 60)}분</b>` : '',
+    t.small ? `구독자 5만 명이 안 되는 채널도 <b>${t.small}곳</b> 터짐` : ''
+  ].filter(Boolean)
+  return `<div class="vtopic"><div class="vt-main"><b style="font-size:16px">${esc(t.name)}</b> <span class="tag ${t.kind === 'always' || t.kind === 'season' ? 'ok' : ''}">${kindOf(t)}</span> <span class="sub">${esc(t.sector)}</span>
+      <div class="sub">채널 <b>${t.channels}곳</b>에서 영상 ${t.videos}개 · 보통 ${num(t.median_views)}회 · ${t.years.length > 1 ? `${t.years[0]}~${t.years.at(-1)}년` : `${t.years[0]}년`}</div>
+      ${same.map((x) => `<div class="sub">${x}</div>`).join('')}
+      <ul class="vt-top">${t.top.map((v) => `<li><a href="https://www.youtube.com/watch?v=${esc(v.video_id)}" target="_blank" rel="noopener noreferrer">${esc(v.title)}</a> <span class="sub">${num(v.views)}회</span></li>`).join('')}</ul></div>
+    <div class="vt-side"><div class="vt-bars" role="img" aria-label="터진 영상이 올라온 달">${bars}</div><div class="sub" style="text-align:center">올라온 달</div><button class="btn" data-topic="${esc(t.name)}">영상 보기</button></div></div>`
+}
+
+const lanes = () => seg('lane', [['topic', '소재'], ['steady', '꾸준한 주제'], ['cc', '쓸 수 있는 화면 (CC BY)']])
+function drawTopics() {
+  const list = data.topics
+  const count = (k) => list.filter((t) => t.kind === k).length
+  if (kindOnly && !count(kindOnly)) kindOnly = ''
+  $('#main').innerHTML = `<div class="bar">${lanes()}<div class="seg">${[['', '전체'], ...Object.entries(KIND)].filter(([k]) => !k || count(k)).map(([k, t]) => `<button data-kind="${k}" aria-pressed="${kindOnly === k}">${t} ${k ? count(k) : list.length}</button>`).join('')}</div></div>
+    <p class="sub" style="margin:0 0 10px">서로 다른 채널 3곳 이상에서 조회 10만을 넘긴 주제예요. 여러 채널에서 통한 것이 위에 와요.</p>
+    ${list.filter((t) => !kindOnly || t.kind === kindOnly).map(topicCard).join('') || '<p class="empty">아직 자료가 모자라요. 찾은 영상이 쌓이면 나타나요.</p>'}`
+}
+
 function row(v) {
   const id = esc(v.video_id)
   const url = `https://www.youtube.com/watch?v=${id}`
@@ -153,13 +197,14 @@ function row(v) {
   const btn = (to, text, pri) => `<button class="btn ${pri ? 'pri' : ''}" data-set="${id}|${to}">${text}</button>`
   return `<div class="row"><a class="th" href="${url}" target="_blank" rel="noopener noreferrer" tabindex="-1" aria-hidden="true"><img loading="lazy" alt="" src="https://i.ytimg.com/vi/${id}/mqdefault.jpg">${v.duration_sec == null ? '' : `<i>${clock(v.duration_sec)}</i>`}</a>
     <div class="meta"><a href="${url}" target="_blank" rel="noopener noreferrer">${esc(v.title)}</a>
-      <div class="sub">${esc(v.channel_title)} · 조회 ${num(v.views)}${v.reach == null ? '' : ` · <b>구독자의 ${Number(v.reach).toFixed(1)}배</b>`}${v.published_at ? ` · ${esc(v.published_at.slice(0, 10))}` : ''}</div>
-      <div class="tags">${tags}</div></div>
+      <div class="sub">${esc(v.channel_title)} · 조회 ${num(v.views)}${cc || v.reach == null ? '' : ` · <b>구독자의 ${Number(v.reach).toFixed(1)}배</b>`}${v.published_at ? ` · ${esc(v.published_at.slice(0, 10))}` : ''}</div>
+      <div class="tags">${tags}</div>${reasons(v) ? `<div class="sub" style="margin-top:4px">${esc(reasons(v))}</div>` : ''}</div>
     <div class="acts">${v.status === 'new' ? btn('pick', '담기', true) + btn('skip', '제외') : btn('new', '되돌리기')}</div></div>`
 }
 
 function draw() {
   const d = data
+  if (d.topics) return drawTopics()
   if (!d.ready) { $('#main').innerHTML = '<p class="empty">저장할 표가 아직 없어요. 저장소 TODO-SQL.md 의 0-J 를 Supabase 에서 한 번 실행해 주세요.</p>'; return }
   const cc = view.lane === 'cc'
   const terms = d.terms.filter((t) => t.lane === view.lane)
@@ -179,14 +224,16 @@ function draw() {
 
   $('#main').innerHTML = `
     ${d.has_key ? '' : '<div class="note"><b>아직 새 영상을 찾지 않아요.</b> VQN 전용 유튜브 키를 넣으면 시작돼요. 지금까지 모은 영상은 그대로 보고 담을 수 있어요.</div>'}
-    <div class="bar">${seg('lane', [['topic', '소재'], ['cc', '쓸 수 있는 화면 (CC BY)']])}${seg('status', [['new', '새로 찾음'], ['pick', '담은 것'], ['skip', '제외']])}</div>
+    <div class="bar">${lanes()}${seg('status', [['new', '새로 찾음'], ['pick', '담은 것'], ['skip', '제외']])}</div>
     <div class="bar" style="gap:8px">${pick('sector', '모든 분야')}${pick('country', '모든 나라')}${pick('content', '모든 내용')}${cc ? pick('shot', '모든 촬영') : ''}${pick('length', '모든 길이', LENGTH)}${pick('year', '올린 해')}${picked ? '<button class="btn" data-do="clear">분류 풀기</button>' : ''}</div>
     <div class="bar" style="gap:8px"><b>${d.total.toLocaleString()}개</b>
-      <select id="sort" aria-label="순서">${[['best', cc ? '쓰기 좋은 순' : '많이 터진 순'], ['new', '새로 찾은 순'], ['views', '조회수 순']].map(([v, t]) => `<option value="${v}" ${view.sort === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      ${view.topic ? `<button class="btn" data-do="untopic">${esc(view.topic)} ✕</button>` : ''}
+      ${view.status !== 'new' ? '' : `<select id="min" aria-label="기준">${(cc ? [['', '쓸만한 것만'], ['all', '전부 보기']] : [['', '조회 10만 이상'], ['50', '조회 50만 이상'], ['100', '조회 100만 이상'], ['all', '전부 보기']]).map(([v, t]) => `<option value="${v}" ${view.min === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`}
+      <select id="sort" aria-label="순서">${[['best', cc ? '쓰기 좋은 순' : '크게 터진 순'], ['new', '새로 찾은 순'], ...(cc ? [] : [['views', '조회수 순'], ['reach', '구독자 대비 순']])].map(([v, t]) => `<option value="${v}" ${view.sort === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
       ${d.has_key ? `<button class="btn" data-do="run" ${d.running || !n ? 'disabled' : ''}>${d.running ? '찾는 중…' : !left ? '오늘 찾기를 다 썼어요' : !n ? '맞는 검색어가 없어요' : `${aim ? `${esc(aim)}만 ` : ''}지금 찾기 (${n}번)`}</button>` : ''}
       ${view.status === 'pick' && d.rows.length && d.hub_url ? `<button class="btn pri" data-do="send">이 화면의 ${d.rows.length}개를 허브로 보내기</button>` : ''}</div>
-    <p class="sub" style="margin:0 0 10px">${cc ? 'CC BY는 올린 사람이 고른 표시예요. 직접 찍은 영상인지 확인하고, 출처를 적어 쓰세요.' : '최근 1년, 4~20분 영상 중 구독자 수보다 많이 본 것이에요. 남의 영상이라 화면은 쓰지 않고 기획 참고로만 봐요.'}</p>
-    ${d.rows.length ? d.rows.map(row).join('') : `<p class="empty">${picked ? '고른 분류에 맞는 영상이 없어요.' : view.status === 'new' ? '아직 찾은 영상이 없어요.' : '여기에 해당하는 영상이 없어요.'}</p>`}
+    <p class="sub" style="margin:0 0 10px">${cc ? '조회수와 상관없이 HD 이상이고 장면이 쓸만해 보이는 것부터예요. 직접 찍은 영상인지 확인하고, 출처를 적어 쓰세요.' : '최근 3년, 4~20분 영상 중 조회 10만을 넘고 구독자보다 많이 본 것이에요 (100만 이상이면 큰 채널도). 기획 참고로만 봐요.'}${d.hidden ? ` 기준에 안 맞는 ${d.hidden.toLocaleString()}개는 숨겼어요.` : ''}</p>
+    ${d.rows.length ? d.rows.map(row).join('') : `<p class="empty">${picked || d.hidden ? '고른 조건에 맞는 영상이 없어요.' : view.status === 'new' ? '아직 찾은 영상이 없어요.' : '여기에 해당하는 영상이 없어요.'}</p>`}
     ${pages > 1 ? `<div class="bar" style="justify-content:center;margin-top:16px"><button class="btn" data-page="-1" ${page <= 1 ? 'disabled' : ''}>이전</button>${page} / ${pages}<button class="btn" data-page="1" ${page >= pages ? 'disabled' : ''}>다음</button></div>` : ''}
     <details class="terms" ${termsOpen ? 'open' : ''}><summary>검색어 ${on}개 · 하루 ${d.daily[view.lane]}개씩 · 한 바퀴 약 ${Math.ceil(on / d.daily[view.lane])}일</summary>
       <p><label><input type="checkbox" id="daily" ${d.daily_on ? 'checked' : ''}> 매일 아침 7시 30분에 자동으로 찾기</label></p>
@@ -200,7 +247,7 @@ async function load(patch) {
   Object.assign(view, patch)
   const mine = ++turn
   try {
-    const d = await api(`/api/vqn?${new URLSearchParams(view)}`)
+    const d = await api(view.lane === 'steady' ? '/api/vqn/topics' : `/api/vqn?${new URLSearchParams(view)}`)
     if (mine !== turn) return // 그사이 다른 것을 골랐으면 버린다
     data = d
     draw()
@@ -213,6 +260,7 @@ const go = (patch) => load({ offset: 0, ...patch })
 
 const actions = {
   clear: () => go(NONE),
+  untopic: () => go({ topic: '' }),
   retry: () => load(),
   async run(b) {
     b.disabled = true
@@ -239,8 +287,10 @@ $('#main').addEventListener('click', async (e) => {
   if (b.dataset.do) return actions[b.dataset.do](b)
   if (b.dataset.seg) {
     const [key, v] = b.dataset.seg.split('|')
-    return go({ [key]: v, ...(key === 'lane' ? NONE : {}) })
+    return go({ [key]: v, ...(key === 'lane' ? FRESH : {}) })
   }
+  if (b.dataset.kind != null) { kindOnly = b.dataset.kind; return draw() }
+  if (b.dataset.topic) { scrollTo(0, 0); return go({ ...FRESH, lane: 'topic', status: 'new', topic: b.dataset.topic }) }
   if (b.dataset.page) { scrollTo(0, 0); return load({ offset: view.offset + b.dataset.page * data.page }) }
   if (b.dataset.set) {
     const [id, status] = b.dataset.set.split('|')
@@ -257,6 +307,7 @@ $('#main').addEventListener('click', async (e) => {
 $('#main').addEventListener('change', async (e) => {
   const el = e.target
   if (el.dataset.pick) return go({ [el.dataset.pick]: el.value })
+  if (el.id === 'min') return go({ min: el.value })
   if (el.id === 'sort') return go({ sort: el.value })
   if (el.id === 'daily' || el.dataset.term) {
     try {
