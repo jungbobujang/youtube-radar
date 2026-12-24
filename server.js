@@ -194,6 +194,7 @@ async function unitsTodayFromDb() {
   for (const r of data ?? []) {
     const n = Number(r.units) || 0
     const key = r.source || 'etc'
+    if (key.startsWith('vqn-site:')) continue // 구글 프로젝트가 따로인 VQN 전용 사이트가 쓴 것
     units += n
     by[key] = (by[key] || 0) + n
   }

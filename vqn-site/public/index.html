@@ -328,9 +328,11 @@ $('#main').addEventListener('toggle', (e) => { if (e.target.matches('.terms')) t
 $('#gate form').addEventListener('submit', async (e) => {
   e.preventDefault()
   $('#gate-err').textContent = ''
-  try { await api('/api/login', { code: $('#code').value }); gate(false); load() } catch (err) { $('#gate-err').textContent = why(err) }
+  try { await api('/api/login', { code: $('#code').value }); $('#main').innerHTML = '<p class="empty">불러오는 중…</p>'; gate(false); load() } catch (err) { $('#gate-err').textContent = why(err) }
 })
-api('/api/session').then(({ ok }) => { gate(!ok); if (ok) load() }).catch(() => gate(true))
+// 로그인 확인을 따로 기다리지 않는다. 풀렸으면 목록이 401 로 답해 접속 코드 화면이 뜬다
+gate(false)
+load()
 </script>
 </body>
 </html>
