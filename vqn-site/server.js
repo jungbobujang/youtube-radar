@@ -176,7 +176,9 @@ app.listen(PORT, () => {
   console.log(`[server] http://localhost:${PORT}${YT_API_KEY ? '' : ' (YT_API_KEY 없음 — 찾기는 쉽니다)'}`)
   vqn.warm()
   if (YT_API_KEY) checkKey()
-  cron.schedule(VQN.CRON, () => {
-    vqn.daily().catch((err) => console.error('[vqn] 매일 찾기 실패:', err.message))
-  }, { timezone: 'Asia/Seoul' })
+  for (const auto of VQN.AUTO) {
+    cron.schedule(auto.cron, () => {
+      vqn.daily(auto).catch((err) => console.error('[vqn] 자동 찾기 실패:', err.message))
+    }, { timezone: 'Asia/Seoul' })
+  }
 })
