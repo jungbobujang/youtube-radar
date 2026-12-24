@@ -12,6 +12,7 @@ const { isBurst, burstScore, isUsable, sceneScore, hooksOf, steadyTopics } = req
 const VQN = {
   CRON: '30 7 * * *',       // 07:30 KST. 한도가 리셋되기 전(16~17시)이라 그날 남은 몫을 쓴다
   SEARCH_LIMIT: 100,        // search.list 는 구글 프로젝트마다 하루 100번
+  UNIT_LIMIT: 10000,        // 검색이 아닌 조회(영상·채널 정보)의 하루 한도
   DAILY: { topic: 60, cc: 20 }, // 자동은 80번까지. 20번은 손으로 찾을 몫
   MANUAL: 5,                // '지금 찾기' 한 번에 돌릴 검색어 수
   TOPIC_DAYS: 3 * 365,      // 소재 검색 기간. 해마다 되풀이되는 주제를 알아보려면 여러 해가 필요하다
@@ -540,7 +541,8 @@ function createVqn({
         run_terms: termList.filter((t) => t.lane === lane && t.active && termFits(t, filters)).length,
         ...(byHub(req) ? {} : { terms: termList, hub_url: hubUrl, hub_key: hubOrigin ? hubKey : null }),
         has_key: hasKey, daily_on: auto.on, daily: VQN.DAILY, manual: VQN.MANUAL,
-        searches: used.searches, search_limit: VQN.SEARCH_LIMIT, last: lastReport
+        searches: used.searches, search_limit: VQN.SEARCH_LIMIT, units: used.units, unit_limit: VQN.UNIT_LIMIT, resets_at: used.resets_at,
+        auto_stop: AUTO_STOP, videos: stock.rows.length, last: lastReport
       })
     } catch (err) {
       res.status(500).json({ error: err.message })
