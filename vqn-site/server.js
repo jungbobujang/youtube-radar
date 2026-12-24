@@ -3,6 +3,7 @@
 const path = require('path')
 const { createHmac } = require('crypto')
 const express = require('express')
+const compression = require('compression')
 const cron = require('node-cron')
 const { createClient } = require('@supabase/supabase-js')
 const { createVqn, VQN } = require('./vqn')
@@ -34,18 +35,34 @@ function pacificDayStart(now = new Date()) {
   return pacificDate(early) === date ? early : new Date(`${date}T08:00:00Z`)
 }
 
-async function usageToday() {
+// 이 장부에 적는 것은 이 서버뿐이라 하루에 한 번만 읽고 그 뒤로는 들고 있는 값에 더한다.
+let usedToday = null
+
+async function readUsage(day) {
   const { data, error } = await supabase.from('yt_quota_log').select('units, source')
     .in('source', Object.values(SOURCE)).gte('used_at', pacificDayStart().toISOString()).limit(1000)
   if (error) throw error
   const sum = (s) => data.filter((r) => r.source === s).reduce((a, r) => a + Number(r.units), 0)
-  return { searches: sum(SOURCE.search), units: sum(SOURCE.unit) }
+  return { day, searches: sum(SOURCE.search), units: sum(SOURCE.unit) }
+}
+
+async function usageToday() {
+  const day = pacificDate(new Date())
+  if (usedToday?.day !== day) {
+    const read = readUsage(day)
+    usedToday = { day, read }
+    read.catch(() => { if (usedToday?.read === read) usedToday = null }) // 못 읽었으면 다음에 다시
+  }
+  return usedToday.read
 }
 
 async function addUsage({ searches = 0, units = 0 }) {
   const rows = [[SOURCE.search, searches], [SOURCE.unit, units]]
     .filter(([, n]) => n).map(([source, n]) => ({ source, units: n }))
   if (!rows.length) return
+  const used = await usageToday()
+  used.searches += searches
+  used.units += units
   const { error } = await supabase.from('yt_quota_log').insert(rows)
   if (error) console.warn('[quota] 기록 실패:', error.message)
 }
@@ -114,6 +131,7 @@ async function setDaily(on) {
 
 const app = express()
 app.set('trust proxy', 1)
+app.use(compression())
 app.use(express.json())
 
 const COOKIE = 'vqn_access'
@@ -136,10 +154,25 @@ const vqn = createVqn({
   hubKey: createHmac('sha256', SUPABASE_SERVICE_KEY).update(`vqn-hub:${ACCESS_CODE}`).digest('base64url')
 })
 
+// 화면을 여는 동안 목록도 새로 읽어 둔다
+app.get('/', (req, res, next) => { vqn.warm(); next() })
 app.use(express.static(path.join(__dirname, 'public')))
+
+// 키가 맞는지 켜질 때 한 번 확인해 남긴다 (1유닛). 아침 자동 찾기까지 기다리지 않아도 안다.
+async function checkKey() {
+  try {
+    await ytGet('i18nLanguages', { part: 'snippet' })
+    await addUsage({ units: 1 })
+    console.log('[yt] 키 확인: 정상')
+  } catch (err) {
+    console.error('[yt] 키 확인 실패:', err.message)
+  }
+}
 
 app.listen(PORT, () => {
   console.log(`[server] http://localhost:${PORT}${YT_API_KEY ? '' : ' (YT_API_KEY 없음 — 찾기는 쉽니다)'}`)
+  vqn.warm()
+  if (YT_API_KEY) checkKey()
   cron.schedule(VQN.CRON, () => {
     vqn.daily().catch((err) => console.error('[vqn] 매일 찾기 실패:', err.message))
   }, { timezone: 'Asia/Seoul' })

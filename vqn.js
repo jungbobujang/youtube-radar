@@ -145,6 +145,8 @@ function createVqn({
   let running = false
   let lastReport = null
   let tagging = null
+  // VQN 전용 사이트(vqn-site) 주소. 있으면 매일 찾기와 허브 연결은 그쪽이 맡고, 이 칸은 보기·담기·손으로 찾기만 한다.
+  const siteUrl = process.env.VQN_SITE_URL || null
 
   // 없다는 답은 기억하지 않는다. SQL 을 실행하면 재시작 없이 바로 켜져야 한다.
   async function tablesReady() {
@@ -398,6 +400,7 @@ function createVqn({
   }
 
   async function daily() {
+    if (siteUrl) return console.log('[vqn] 매일 찾기는 VQN 전용 사이트가 합니다')
     if (!(await tablesReady())) return console.log('[vqn] 표가 없어 건너뜁니다 (TODO-SQL.md 0-J)')
     if (!(await readSettings()).vqnDailyOn) return console.log('[vqn] 매일 찾기가 꺼져 있습니다')
     await run(VQN.DAILY, { stop: VQN.AUTO_STOP })
@@ -450,6 +453,9 @@ function createVqn({
   })
 
   const brief = (t) => (t ? { name: t.name, kind: t.kind, peak: t.peak, channels: t.channels } : null)
+
+  // 예전에 이 주소로 연결한 허브는 이 답을 보고 전용 사이트로 저절로 옮겨 간다.
+  app.use('/api/vqn', (req, res, next) => (siteUrl && byHub(req) ? res.json({ moved_to: siteUrl }) : next()))
 
   app.get('/api/vqn/topics', requireAuthOrHub, wrap(async (req, res) => {
     const [all, termList] = await Promise.all([videos.get(), terms.get()])
@@ -506,7 +512,7 @@ function createVqn({
         })),
         facets: countFacets(items, filters),
         run_terms: termList.filter((t) => t.lane === lane && t.active && termFits(t, filters)).length,
-        ...(byHub(req) ? {} : { terms: termList, hub_url: hubUrl, hub_key: hubOrigin ? hubKey : null }),
+        ...(byHub(req) ? {} : { terms: termList, hub_url: hubUrl, site_url: siteUrl, hub_key: hubOrigin ? hubKey : null }),
         daily_on: dailyOn,
         daily: VQN.DAILY, manual: VQN.MANUAL, last: lastReport
       })
@@ -575,7 +581,7 @@ function createVqn({
 
   // 상태바 '예상' 에 더할 하루치 (구독자 조회 1유닛 포함해 검색어당 102)
   async function estimate() {
-    if (!(await tablesReady())) return 0
+    if (siteUrl || !(await tablesReady())) return 0
     const counts = await Promise.all(['topic', 'cc'].map((l) => nextTerms(l, VQN.DAILY[l])))
     return counts.reduce((a, t) => a + t.length, 0) * 102
   }

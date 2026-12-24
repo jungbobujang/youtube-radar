@@ -19,8 +19,8 @@ const VQN = {
   REFRESH_DAYS: 25,         // 유튜브 규칙: 받아 온 정보는 30일 안에 새로 고치거나 지운다
   REFRESH_MAX: 5000,        // 하루에 새로 고칠 영상 수 (50개당 2유닛)
   PAGE: 60,
-  FACET_TTL: 5 * 60e3,      // 분류별 건수를 기억해 두는 시간
-  FACET_PAGES: 20           // 건수는 2만 건까지만 센다
+  FRESH_MS: 5 * 60e3,       // 읽어 둔 것이 이보다 오래되면 뒤에서 다시 읽는다
+  PAGES: 60                 // 6만 건까지만 읽는다
 }
 const AUTO_STOP = VQN.DAILY.topic + VQN.DAILY.cc
 
@@ -104,6 +104,45 @@ function shapeVideo(item, subs) {
   return v
 }
 
+// DB 에서 읽은 것을 들고 있다가 바로 준다. 오래되면 이전 것을 주면서 뒤에서 다시 읽는다.
+// 읽는 사이에 무언가 바뀌었으면 읽은 것이 낡았을 수 있어 한 번 더 읽는다.
+function keep(name, load, freshMs) {
+  let value
+  let at = 0
+  let changes = 0
+  let job = null
+  async function read() {
+    for (let i = 0; ; i++) {
+      const seen = changes
+      const started = Date.now()
+      const next = await load()
+      if (seen !== changes && i < 4) continue
+      value = next
+      at = started
+      return value
+    }
+  }
+  const refresh = () => (job ??= read().finally(() => { job = null }))
+  const refreshBehind = () => { refresh().catch((err) => console.error(`[vqn] ${name} 읽기 실패:`, err.message)) }
+  return {
+    refresh,
+    // 오래됐으면 뒤에서 다시 읽는다. 기다리지 않는다
+    freshen() { if (Date.now() - at > freshMs) refreshBehind() },
+    async get() {
+      if (value === undefined) return refresh()
+      this.freshen()
+      return value
+    },
+    // DB 를 고친 뒤 부른다. 들고 있는 것에도 똑같이 반영한다
+    change(apply) { changes++; if (value !== undefined && apply) apply(value) },
+    drop() { changes++; value = undefined; at = 0 }
+  }
+}
+
+// 화면에 쓰는 칸. description 은 크고 화면에 안 나오므로 읽지 않는다.
+const VIDEO_COLUMNS = 'video_id,title,channel_id,channel_title,published_at,duration_sec,definition,license,views,'
+  + 'subscribers,reach,cc_flags,cc_score,in_topic,sector,keyword,term,status,sent_at,first_seen_at,checked_at'
+
 function createVqn({
   app, supabase, requireAuth, ytGet, isQuotaError, isKeyError, usageToday, addUsage, isDailyOn, setDaily, hasKey, hubKey
 }) {
@@ -111,7 +150,6 @@ function createVqn({
   let running = false
   let lastReport = null
   let tagging = null
-  const facetCache = new Map()
 
   // 없다는 답은 기억하지 않는다. SQL 을 실행하면 재시작 없이 바로 켜져야 한다.
   async function tablesReady() {
@@ -142,69 +180,85 @@ function createVqn({
       if (upErr) throw upErr
       total += data.length
     }
-    if (total) { facetCache.clear(); console.log(`[vqn] 분류 ${total}건 붙임`) }
+    if (total) console.log(`[vqn] 분류 ${total}건 붙임`)
   }
-  // 서버가 뜬 뒤 처음 열 때 한 번. 실패하면 다음에 다시 해 본다.
+  // 서버가 뜬 뒤 영상을 처음 읽기 전에 한 번. 실패하면 다음에 다시 해 본다.
   function ensureTagged() {
     tagging ??= retag().catch((err) => { tagging = null; console.error('[vqn] 분류 실패:', err.message) })
     return tagging
   }
 
-  // 목록을 거르고 줄 세우는 데 필요한 칸만 모두 읽어 둔다. 순서를 식으로 매기므로 DB 정렬로는 안 된다.
-  async function facetItems(lane, status) {
-    const key = `${lane}|${status}`
-    const hit = facetCache.get(key)
-    if (hit && Date.now() - hit.at < VQN.FACET_TTL) return hit.items
-    const at = Date.now()
-    const items = []
+  // DB 가 멀어 한 번 다녀오는 데만 0.3초 넘게 걸린다. 화면에 필요한 것을 모두 들고 있어 열 때는 DB 를 기다리지 않는다.
+  const videos = keep('영상', async () => {
+    await ensureTagged()
     const pageOf = async (page) => {
-      let q = supabase.from('yt_vqn_videos')
-        .select('video_id,title,channel_id,sector,keyword,cc_flags,cc_score,definition,duration_sec,published_at,first_seen_at,views,reach')
-        .eq('status', status)
-      q = lane === 'cc' ? q.eq('license', 'creativeCommon') : q.eq('in_topic', true)
-      const { data, error } = await q.order('video_id').range(page * 1000, page * 1000 + 999)
+      const { data, error } = await supabase.from('yt_vqn_videos')
+        .select(VIDEO_COLUMNS).order('video_id').range(page * 1000, page * 1000 + 999)
       if (error) throw error
       return data
     }
-    for (let page = 0; page < VQN.FACET_PAGES; page += 5) {
+    const rows = []
+    for (let page = 0; page < VQN.PAGES; page += 5) {
       const parts = await Promise.all([0, 1, 2, 3, 4].map((i) => pageOf(page + i)))
-      for (const v of parts.flat()) {
-        const one = (x) => (x == null ? [] : [x])
-        const reach = v.reach == null ? null : Number(v.reach)
-        const it = {
-          ...v, reach, good: lane === 'cc' ? isUsable(v) : isBurst({ ...v, reach }),
-          score: lane === 'cc' ? sceneScore(v) : burstScore({ ...v, reach })
-        }
-        items.push({
-          v: it, sector: one(v.sector), length: one(lengthOf(v.duration_sec)), year: one(yearOf(v.published_at)),
-          ...Object.fromEntries(Object.entries(TAG_NAMES).map(([k, [prefix]]) => [k, tagValues(v.cc_flags, prefix)]))
-        })
-      }
+      rows.push(...parts.flat())
       if (parts[4].length < 1000) break
     }
-    facetCache.set(key, { at, items })
-    return items
+    return { rows: rows.map((v) => ({ ...v, reach: v.reach == null ? null : Number(v.reach) })), made: new Map() }
+  }, VQN.FRESH_MS)
+
+  const terms = keep('검색어', async () => {
+    const { data, error } = await supabase.from('yt_vqn_terms').select('*').order('id')
+    if (error) throw error
+    return data
+  }, VQN.FRESH_MS)
+
+  // 레이더의 VQN 칸에서도 켜고 끌 수 있다.
+  const autoFind = keep('매일 찾기 설정', async () => ({ on: await isDailyOn() }), VQN.FRESH_MS)
+
+  // 서버가 켜질 때, 첫 화면을 열 때 부른다. 목록을 부를 즈음에는 준비돼 있다.
+  async function warm() {
+    try {
+      if (!(await tablesReady())) return
+      for (const part of [videos, terms, autoFind]) part.freshen()
+      await usageToday()
+    } catch (err) {
+      console.error('[vqn] 미리 읽기 실패:', err.message)
+    }
   }
 
-  // 꾸준한 주제. 제외한 영상은 빼고, 새로 찾은 것과 담은 것에서 크게 터진 것만 본다.
-  async function topics() {
-    const hit = facetCache.get('topics')
-    if (hit && Date.now() - hit.at < VQN.FACET_TTL) return hit.list
-    const at = Date.now()
-    const [fresh, picked, terms] = await Promise.all([
-      facetItems('topic', 'new'), facetItems('topic', 'pick'),
-      supabase.from('yt_vqn_terms').select('sector,keyword,term').eq('lane', 'topic').order('id')
-    ])
-    if (terms.error) throw terms.error
-    const names = new Map()
-    for (const t of terms.data) {
-      const name = t.keyword || t.term
-      if (!names.has(name)) names.set(name, { name, sector: t.sector })
-    }
-    const list = steadyTopics([...fresh, ...picked].filter((it) => it.v.good).map((it) => it.v), [...names.values()])
-    facetCache.set('topics', { at, list })
-    return list
+  // 영상이나 검색어가 바뀌기 전까지는 한 번 계산한 것을 다시 쓴다.
+  const once = (made, key, make) => {
+    if (!made.has(key)) made.set(key, make())
+    return made.get(key)
   }
+  const facetItems = ({ rows, made }, lane, status) => once(made, `${lane}|${status}`, () => rows
+    .filter((v) => v.status === status && (lane === 'cc' ? v.license === 'creativeCommon' : v.in_topic))
+    .map((v) => {
+      const one = (x) => (x == null ? [] : [x])
+      return {
+        v, good: lane === 'cc' ? isUsable(v) : isBurst(v), score: lane === 'cc' ? sceneScore(v) : burstScore(v),
+        sector: one(v.sector), length: one(lengthOf(v.duration_sec)), year: one(yearOf(v.published_at)),
+        ...Object.fromEntries(Object.entries(TAG_NAMES).map(([k, [prefix]]) => [k, tagValues(v.cc_flags, prefix)]))
+      }
+    }))
+
+  // 꾸준한 주제. 제외한 영상은 빼고, 새로 찾은 것과 담은 것에서 크게 터진 것만 본다.
+  const topics = (all, termList) => once(all.made, 'topics', () => {
+    const names = new Map()
+    for (const t of termList) {
+      const name = t.keyword || t.term
+      if (t.lane === 'topic' && !names.has(name)) names.set(name, { name, sector: t.sector })
+    }
+    return steadyTopics([...facetItems(all, 'topic', 'new'), ...facetItems(all, 'topic', 'pick')]
+      .filter((it) => it.good).map((it) => it.v), [...names.values()])
+  })
+
+  // 영상 몇 개의 값을 고친 뒤, 들고 있는 것에도 반영한다.
+  const patchVideos = (ids, patch) => videos.change((all) => {
+    const set = new Set(ids)
+    for (const v of all.rows) if (set.has(v.video_id)) Object.assign(v, patch)
+    all.made.clear()
+  })
 
   // 분야·나라를 고르고 찾으면 거기에 맞는 검색어만 돌린다.
   const termFits = (t, { sector, country }) => (!sector || t.sector === sector)
@@ -236,18 +290,18 @@ function createVqn({
   // 사람이 누른 담기·제외와 처음 찾은 분야를 지킨다.
   const tagged = (v, foundBy) => ({ ...v, cc_flags: [...v.cc_flags, ...tagsOf({ ...v, term: foundBy })] })
 
-  async function save(videos, term) {
-    if (videos.length === 0) return 0
+  async function save(found, term) {
+    if (found.length === 0) return 0
     const mark = term.lane === 'topic' ? { in_topic: true } : {}
     const { data: old, error: readErr } = await supabase
-      .from('yt_vqn_videos').select('video_id,term').in('video_id', videos.map((v) => v.video_id))
+      .from('yt_vqn_videos').select('video_id,term').in('video_id', found.map((v) => v.video_id))
     if (readErr) throw readErr
     const known = new Map((old ?? []).map((r) => [r.video_id, r.term]))
 
-    const fresh = videos.filter((v) => !known.has(v.video_id)).map((v) => ({
+    const fresh = found.filter((v) => !known.has(v.video_id)).map((v) => ({
       ...tagged(v, term.term), ...mark, sector: term.sector, keyword: term.keyword || null, term: term.term
     }))
-    const seen = videos.filter((v) => known.has(v.video_id)).map((v) => ({ ...tagged(v, known.get(v.video_id)), ...mark }))
+    const seen = found.filter((v) => known.has(v.video_id)).map((v) => ({ ...tagged(v, known.get(v.video_id)), ...mark }))
     if (fresh.length) {
       const { error } = await supabase.from('yt_vqn_videos')
         .upsert(fresh, { onConflict: 'video_id', ignoreDuplicates: true })
@@ -257,7 +311,7 @@ function createVqn({
       const { error } = await supabase.from('yt_vqn_videos').upsert(seen, { onConflict: 'video_id' })
       if (error) throw error
     }
-    facetCache.clear()
+    videos.change()
     return fresh.length
   }
 
@@ -291,11 +345,11 @@ function createVqn({
     if (ids.length === 0) return { found: 0, added: 0 }
 
     const { items, subs } = await details(ids, spend)
-    let videos = items.map((i) => shapeVideo(i, subs))
-    videos = term.lane === 'cc'
-      ? videos.filter((v) => v.license === 'creativeCommon') // 검색 결과를 믿지 않고 한 번 더 확인
-      : videos.filter((v) => isBurst(v) && !EXCLUDE_RE.test(v.title))
-    return { found: videos.length, added: await save(videos, term) }
+    const shaped = items.map((i) => shapeVideo(i, subs))
+    const kept = term.lane === 'cc'
+      ? shaped.filter((v) => v.license === 'creativeCommon') // 검색 결과를 믿지 않고 한 번 더 확인
+      : shaped.filter((v) => isBurst(v) && !EXCLUDE_RE.test(v.title))
+    return { found: kept.length, added: await save(kept, term) }
   }
 
   // 하나씩만 돈다. 쓴 양은 flush 할 때마다 장부에 적어, 도중에 서버가 꺼져도 남는다.
@@ -312,8 +366,13 @@ function createVqn({
     try {
       return await job((n) => { for (const k in n) used[k] += n[k] }, used, flush)
     } finally {
+      await flush().catch((err) => console.error('[quota] 기록 실패:', err.message))
+      // 찾은 것이 바로 보이도록 다시 읽고 끝낸다. 못 읽었으면 다음에 열 때 기다려서 읽는다.
+      await Promise.all([videos, terms].map((part) => {
+        part.change()
+        return part.refresh().catch((err) => { part.drop(); console.error('[vqn] 다시 읽기 실패:', err.message) })
+      }))
       running = false
-      await flush()
     }
   }
 
@@ -363,10 +422,10 @@ function createVqn({
       if (data.length === 0) break
       const { items, subs } = await details(data.map((v) => v.video_id), spend)
       if (items.length === 0 && data.length > 5) throw new Error('유튜브가 빈 답을 줘서 지우지 않고 멈춥니다')
-      const terms = new Map(data.map((v) => [v.video_id, v.term]))
+      const foundBy = new Map(data.map((v) => [v.video_id, v.term]))
       if (items.length) {
         const { error: upErr } = await supabase.from('yt_vqn_videos')
-          .upsert(items.map((i) => tagged(shapeVideo(i, subs), terms.get(i.id))), { onConflict: 'video_id' })
+          .upsert(items.map((i) => tagged(shapeVideo(i, subs), foundBy.get(i.id))), { onConflict: 'video_id' })
         if (upErr) throw upErr
       }
       const alive = new Set(items.map((i) => i.id))
@@ -378,7 +437,7 @@ function createVqn({
       updated += items.length
       removed += gone.length
     }
-    if (updated + removed) { facetCache.clear(); console.log(`[vqn] 새로 고침 ${updated}건 · 사라진 영상 ${removed}건 지움`) }
+    if (updated + removed) console.log(`[vqn] 새로 고침 ${updated}건 · 사라진 영상 ${removed}건 지움`)
   })
 
   async function daily() {
@@ -426,9 +485,9 @@ function createVqn({
   const brief = (t) => (t ? { name: t.name, kind: t.kind, peak: t.peak, channels: t.channels } : null)
 
   app.get('/api/vqn/topics', requireAuthOrHub, wrap(async (req, res) => {
-    await ensureTagged()
-    const list = await topics()
-    const items = [...await facetItems('topic', 'new'), ...await facetItems('topic', 'pick')]
+    const [all, termList] = await Promise.all([videos.get(), terms.get()])
+    const list = topics(all, termList)
+    const items = [...facetItems(all, 'topic', 'new'), ...facetItems(all, 'topic', 'pick')]
     const byId = new Map(items.map((it) => [it.v.video_id, it.v]))
     res.json({
       topics: list.map(({ ids, ...t }) => ({
@@ -449,46 +508,38 @@ function createVqn({
       const offset = Math.max(0, Number.parseInt(req.query.offset, 10) || 0)
 
       const filters = readFilters(req.query)
-      await ensureTagged()
+      const [stock, termList, auto, used] = await Promise.all([videos.get(), terms.get(), autoFind.get(), usageToday()])
 
       // 새로 찾은 것은 기준에 맞는 것만 보인다. 담거나 제외한 것은 사람이 고른 것이라 거르지 않는다.
       const min = ['50', '100', 'all'].includes(req.query.min) ? req.query.min : ''
-      const all = await facetItems(lane, status)
-      const steady = lane === 'topic' ? await topics() : []
+      const all = facetItems(stock, lane, status)
+      const steady = lane === 'topic' ? topics(stock, termList) : []
       const topic = req.query.topic ? steady.find((t) => t.name === req.query.topic) : null
       const inTopic = topic && new Set(topic.ids)
-      const items = all.filter(({ v }) => (status !== 'new' || min === 'all' || v.good)
+      const items = all.filter(({ v, good }) => (status !== 'new' || min === 'all' || good)
         && (lane === 'cc' || !min || min === 'all' || v.views >= Number(min) * 1e4)
         && (!inTopic || inTopic.has(v.video_id)))
       const by = {
         new: (a, b) => (a.first_seen_at < b.first_seen_at ? 1 : a.first_seen_at > b.first_seen_at ? -1 : 0),
         views: (a, b) => b.views - a.views,
         reach: (a, b) => (b.reach ?? -1) - (a.reach ?? -1)
-      }[req.query.sort] ?? ((a, b) => b.score - a.score)
-      const found = items.filter((it) => fits(it, filters)).map((it) => it.v)
-        .sort((a, b) => by(a, b) || (a.video_id < b.video_id ? -1 : 1))
-      const ids = found.slice(offset, offset + VQN.PAGE).map((v) => v.video_id)
+      }[req.query.sort] ?? null
+      const found = items.filter((it) => fits(it, filters))
+        .sort((a, b) => (by ? by(a.v, b.v) : b.score - a.score) || (a.v.video_id < b.v.video_id ? -1 : 1))
       const topicOf = new Map()
       for (const t of steady) for (const id of t.ids) if (!topicOf.has(id)) topicOf.set(id, t)
-
-      const [list, terms, used, dailyOn] = await Promise.all([
-        ids.length ? supabase.from('yt_vqn_videos').select('*').in('video_id', ids) : { data: [] },
-        supabase.from('yt_vqn_terms').select('*').order('id'),
-        usageToday(), isDailyOn()
-      ])
-      for (const r of [list, terms]) if (r.error) throw r.error
 
       res.json({
         ready: true, running, lane, status, total: found.length, hidden: all.length - items.length, page: VQN.PAGE,
         topic: topic?.name ?? null,
-        rows: ids.map((id) => list.data.find((v) => v.video_id === id)).filter(Boolean).map(({ description, ...v }) => ({
+        rows: found.slice(offset, offset + VQN.PAGE).map(({ v }) => ({
           ...v, countries: tagValues(v.cc_flags, 'n'), contents: tagValues(v.cc_flags, 'c'),
           ...(lane === 'topic' ? { hooks: hooksOf(v.title), steady: brief(topicOf.get(v.video_id)) } : {})
         })),
         facets: countFacets(items, filters),
-        run_terms: terms.data.filter((t) => t.lane === lane && t.active && termFits(t, filters)).length,
-        ...(byHub(req) ? {} : { terms: terms.data, hub_url: hubUrl, hub_key: hubOrigin ? hubKey : null }),
-        has_key: hasKey, daily_on: dailyOn, daily: VQN.DAILY, manual: VQN.MANUAL,
+        run_terms: termList.filter((t) => t.lane === lane && t.active && termFits(t, filters)).length,
+        ...(byHub(req) ? {} : { terms: termList, hub_url: hubUrl, hub_key: hubOrigin ? hubKey : null }),
+        has_key: hasKey, daily_on: auto.on, daily: VQN.DAILY, manual: VQN.MANUAL,
         searches: used.searches, search_limit: VQN.SEARCH_LIMIT, last: lastReport
       })
     } catch (err) {
@@ -511,15 +562,16 @@ function createVqn({
     if (!id || !['new', 'pick', 'skip'].includes(status)) return res.status(400).json({ error: '입력을 확인해 주세요' })
     const { error } = await supabase.from('yt_vqn_videos').update({ status }).eq('video_id', id)
     if (error) throw error
-    facetCache.clear()
+    patchVideos([id], { status })
     res.json({ ok: true })
   }))
 
   app.post('/api/vqn/sent', requireAuth, wrap(async (req, res) => {
     const ids = (Array.isArray(req.body?.ids) ? req.body.ids : []).slice(0, VQN.PAGE)
-    const { error } = await supabase.from('yt_vqn_videos')
-      .update({ sent_at: new Date().toISOString() }).in('video_id', ids)
+    const sent = { sent_at: new Date().toISOString() }
+    const { error } = await supabase.from('yt_vqn_videos').update(sent).in('video_id', ids)
     if (error) throw error
+    patchVideos(ids, sent)
     res.json({ ok: true })
   }))
 
@@ -534,6 +586,8 @@ function createVqn({
       .select().single()
     if (error?.code === '23505') return res.status(400).json({ error: '이미 있는 검색어예요' })
     if (error) throw error
+    terms.change((list) => { if (!list.some((t) => t.id === data.id)) list.push(data) })
+    videos.change((all) => all.made.delete('topics'))
     res.json(data)
   }))
 
@@ -541,15 +595,18 @@ function createVqn({
     const { error } = await supabase.from('yt_vqn_terms')
       .update({ active: !!req.body?.on }).eq('id', req.params.id)
     if (error) throw error
+    terms.change((list) => { for (const t of list) if (String(t.id) === req.params.id) t.active = !!req.body?.on })
     res.json({ ok: true })
   }))
 
   app.post('/api/vqn/daily', requireAuth, wrap(async (req, res) => {
-    await setDaily(!!req.body?.on)
-    res.json({ daily_on: await isDailyOn() })
+    const on = !!req.body?.on
+    await setDaily(on)
+    autoFind.change((auto) => { auto.on = on })
+    res.json({ daily_on: on })
   }))
 
-  return { daily, refreshOld }
+  return { daily, refreshOld, warm }
 }
 
 module.exports = { createVqn, VQN }

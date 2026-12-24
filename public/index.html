@@ -2111,7 +2111,7 @@ function vqnHubLink(hubUrl, rows) {
 }
 
 // 허브에 이 레이더의 주소와 전용 열쇠를 알려 준다. 허브가 기기에 기억해 두고 같은 목록을 바로 읽는다.
-const vqnConnectLink = (d) => `${d.hub_url.replace(/[/#]+$/, '')}/#/youtube/connect/${toCode({ u: location.origin, k: d.hub_key })}`
+const vqnConnectLink = (d) => `${d.hub_url.replace(/[/#]+$/, '')}/#/youtube/connect/${toCode({ u: d.site_url || location.origin, k: d.hub_key })}`
 
 function toCode(value) {
   const bytes = new TextEncoder().encode(JSON.stringify(value))
@@ -2183,7 +2183,7 @@ async function renderVqn(panel) {
       <button class="btn-ghost btn-sm" data-vpage="1" ${page >= pages ? 'disabled' : ''}>다음 →</button></div>` : ''}
     <details style="margin-top:18px">
       <summary>검색어 ${on.length}개 · 하루 ${d.daily[d.lane]}개씩 · 한 바퀴 약 ${Math.ceil(on.length / d.daily[d.lane])}일</summary>
-      <label class="cat"><input type="checkbox" id="vq-daily" ${d.daily_on ? 'checked' : ''}> 매일 아침 자동으로 찾기 (소재·CC BY 모두)</label>
+      <label class="cat"><input type="checkbox" id="vq-daily" ${d.daily_on ? 'checked' : ''}> 매일 아침 자동으로 찾기 (${d.site_url ? 'VQN 전용 사이트가 찾아서 여기에도 보여요' : '소재·CC BY 모두'})</label>
       <div class="form">
         <input id="vq-tsec" list="vq-secs" placeholder="분야">
         <datalist id="vq-secs">${sectors.map((s) => `<option value="${esc(s)}">`).join('')}</datalist>
