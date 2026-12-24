@@ -10,9 +10,15 @@ const { TAG_VERSION, TAG_NAMES, tagsOf, tagValues, termCountries } = require('./
 const { isBurst, burstScore, isUsable, sceneScore, hooksOf, steadyTopics } = require('./vqn-rank')
 
 const VQN = {
-  CRON: '30 7 * * *',       // 07:30 KST. 한도가 리셋되기 전(16~17시)이라 그날 남은 몫을 쓴다
+  // 하루 두 번 자동으로 찾는다(한국 시간). until 은 그때까지 채울 하루 검색 횟수.
+  // 아침에 80번을 쓰고 20번은 낮에 손으로 찾을 몫으로 두었다가, 한도가 다시 채워지기(16~17시) 전에 남은 것을 마저 쓴다.
+  AUTO: [
+    { cron: '30 7 * * *', until: 80 },
+    { cron: '30,45 15 * * *', until: 100 } // 45분은 30분에 다른 찾기가 돌고 있었을 때를 위한 것
+  ],
   SEARCH_LIMIT: 100,        // search.list 는 구글 프로젝트마다 하루 100번
-  DAILY: { topic: 60, cc: 20 }, // 자동은 80번까지. 20번은 손으로 찾을 몫
+  UNIT_LIMIT: 10000,        // 검색이 아닌 조회(영상·채널 정보)의 하루 한도
+  REST_DAYS: 3,             // 돌린 지 이만큼 안 된 검색어는 뒤로 미룬다
   MANUAL: 5,                // '지금 찾기' 한 번에 돌릴 검색어 수
   TOPIC_DAYS: 3 * 365,      // 소재 검색 기간. 해마다 되풀이되는 주제를 알아보려면 여러 해가 필요하다
   CC_AFTER: '2025-01-01',   // CC BY 검색 시작 날짜
@@ -22,7 +28,6 @@ const VQN = {
   FRESH_MS: 5 * 60e3,       // 읽어 둔 것이 이보다 오래되면 뒤에서 다시 읽는다
   PAGES: 60                 // 6만 건까지만 읽는다
 }
-const AUTO_STOP = VQN.DAILY.topic + VQN.DAILY.cc
 
 // 연예·먹방과 국내 정당 정치는 VQN 이 다루지 않는다. 제목에 있으면 소재로 담지 않는다.
 const EXCLUDE_RE = /직캠|뮤직비디오|\bM\/?V\b|예고편|티저|ASMR|먹방|mukbang|민주당|국민의힘|조국혁신당|개혁신당|여당|야당|탄핵/i
@@ -274,6 +279,26 @@ function createVqn({
     return (data ?? []).filter((t) => termFits(t, only)).slice(0, limit)
   }
 
+  // 자동으로 돌릴 검색어 n개. 소재 → 꾸준한 주제 → CC BY 를 번갈아 하나씩, 오래 안 돌린 것부터 고른다.
+  // 쉬고 온 검색어가 없는 칸은 건너뛰어 다른 칸이 그 몫을 쓴다. 모두 쉬는 중이면 가장 오래된 것부터 채운다.
+  async function autoTerms(n) {
+    const [all, list] = await Promise.all([videos.get(), terms.refresh()])
+    const steady = new Set(topics(all, list).map((t) => t.name))
+    const isSteady = (t) => t.lane === 'topic' && steady.has(t.keyword || t.term)
+    const ran = (t) => (t.last_run_at ? Date.parse(t.last_run_at) : 0)
+    const rested = Date.now() - VQN.REST_DAYS * 864e5
+    const queue = list.filter((t) => t.active).sort((a, b) => ran(a) - ran(b) || a.id - b.id)
+    const due = queue.filter((t) => ran(t) < rested)
+    const lanes = [
+      due.filter((t) => t.lane === 'topic' && !isSteady(t)),
+      due.filter(isSteady).map((t) => ({ ...t, steady: true })),
+      due.filter((t) => t.lane === 'cc')
+    ]
+    const picked = []
+    while (lanes.some((l) => l.length)) for (const l of lanes) if (l.length) picked.push(l.shift())
+    return [...picked, ...queue.filter((t) => ran(t) >= rested)].slice(0, n)
+  }
+
   async function subscribersOf(ids, spend) {
     const out = new Map()
     for (let i = 0; i < ids.length; i += 50) {
@@ -326,17 +351,22 @@ function createVqn({
     const params = { part: 'id', type: 'video', maxResults: 50, q: term.term }
     if (term.region) params.regionCode = term.region
     if (term.lang) params.relevanceLanguage = term.lang
+    // 같은 검색을 되풀이하면 같은 영상만 나온다. 두 번째부터는 날마다 순서나 기간을 바꿔 가며 찾는다.
+    const turn = term.last_run_at ? (Math.floor(Date.now() / 864e5) + term.id) % 3 : 0
+    const ago = (days) => new Date(Date.now() - days * 864e5).toISOString()
     if (term.lane === 'cc') {
       Object.assign(params, {
-        videoLicense: 'creativeCommon', videoDefinition: 'high', order: 'relevance',
+        videoLicense: 'creativeCommon', videoDefinition: 'high', order: ['relevance', 'viewCount', 'date'][turn],
         publishedAfter: `${VQN.CC_AFTER}T00:00:00Z`
       })
     } else {
       // 조회수순은 쇼츠가 덮어 버린다. 4~20분으로 좁혀 검색 한 번을 롱폼에만 쓴다.
       Object.assign(params, {
         order: 'viewCount', videoDuration: 'medium',
-        publishedAfter: new Date(Date.now() - VQN.TOPIC_DAYS * 864e5).toISOString()
+        publishedAfter: ago([VQN.TOPIC_DAYS, 365, 90][turn])
       })
+      // 꾸준한 주제는 한 해씩 끊어 찾는다. 해마다 다시 터지는지가 보여야 한다.
+      if (term.steady) Object.assign(params, { publishedAfter: ago((turn + 1) * 365), publishedBefore: ago(turn * 365) })
     }
 
     spend({ searches: 1 }) // 실패한 검색도 한 번으로 센다
@@ -376,13 +406,11 @@ function createVqn({
     }
   }
 
-  const run = (counts, { stop, only }) => exclusive(async (spend, used, flush) => {
+  // pick(남은 횟수) 이 고른 검색어를 하루 검색이 stop 번이 될 때까지 돌린다.
+  const run = (pick, stop) => exclusive(async (spend, used, flush) => {
     const report = { at: new Date().toISOString(), terms: 0, found: 0, added: 0, errors: [] }
-    const jobs = []
-    for (const lane of ['topic', 'cc']) {
-      if (counts[lane]) jobs.push(...await nextTerms(lane, counts[lane], only))
-    }
     const base = (await usageToday()).searches
+    const jobs = await pick(Math.max(0, stop - base))
     for (const term of jobs) {
       if (base + used.searches >= stop) { report.stopped = 'budget'; break }
       const mark = { last_run_at: new Date().toISOString() }
@@ -440,12 +468,13 @@ function createVqn({
     if (updated + removed) console.log(`[vqn] 새로 고침 ${updated}건 · 사라진 영상 ${removed}건 지움`)
   })
 
-  async function daily() {
+  async function daily({ until }) {
     if (!hasKey) return console.log('[vqn] YT_API_KEY 가 없어 건너뜁니다')
     if (!(await tablesReady())) return console.log('[vqn] 표가 없어 건너뜁니다 (TODO-SQL.md 0-J)')
     await refreshOld().catch((err) => console.error('[vqn] 새로 고침 실패:', err.message))
     if (!(await isDailyOn())) return console.log('[vqn] 매일 찾기가 꺼져 있습니다')
-    await run(VQN.DAILY, { stop: AUTO_STOP })
+    if ((await usageToday()).searches >= until) return console.log(`[vqn] 오늘 ${until}번을 이미 다 썼습니다`)
+    if (!(await run(autoTerms, until))) console.log('[vqn] 다른 찾기가 돌고 있어 이번 자동 찾기는 건너뜁니다')
   }
 
   // ---- 화면용 API
@@ -539,8 +568,9 @@ function createVqn({
         facets: countFacets(items, filters),
         run_terms: termList.filter((t) => t.lane === lane && t.active && termFits(t, filters)).length,
         ...(byHub(req) ? {} : { terms: termList, hub_url: hubUrl, hub_key: hubOrigin ? hubKey : null }),
-        has_key: hasKey, daily_on: auto.on, daily: VQN.DAILY, manual: VQN.MANUAL,
-        searches: used.searches, search_limit: VQN.SEARCH_LIMIT, last: lastReport
+        has_key: hasKey, daily_on: auto.on, manual: VQN.MANUAL,
+        searches: used.searches, search_limit: VQN.SEARCH_LIMIT, units: used.units, unit_limit: VQN.UNIT_LIMIT, resets_at: used.resets_at,
+        auto_until: VQN.AUTO.map((a) => a.until), videos: stock.rows.length, last: lastReport
       })
     } catch (err) {
       res.status(500).json({ error: err.message })
@@ -550,7 +580,7 @@ function createVqn({
   app.post('/api/vqn/run', requireAuth, wrap(async (req, res) => {
     if (!hasKey) return res.status(400).json({ error: '아직 유튜브 키를 넣지 않아 찾을 수 없어요' })
     const { sector, country } = readFilters(req.body ?? {})
-    const report = await run({ [laneOf(req.body?.lane)]: VQN.MANUAL }, { stop: VQN.SEARCH_LIMIT, only: { sector, country } })
+    const report = await run(() => nextTerms(laneOf(req.body?.lane), VQN.MANUAL, { sector, country }), VQN.SEARCH_LIMIT)
     if (!report) return res.status(409).json({ error: '이미 찾는 중이에요. 잠시 뒤 다시 열어 주세요' })
     if (report.aborted === 'key') return res.status(400).json({ error: '유튜브 키가 맞지 않거나, 구글에서 YouTube Data API v3 를 아직 켜지 않았어요' })
     if (!report.terms && (report.aborted === 'quota' || report.stopped)) return res.status(429).json({ error: '오늘 찾을 수 있는 횟수를 다 썼어요. 한국 시간 오후 4~5시쯤 다시 채워져요' })

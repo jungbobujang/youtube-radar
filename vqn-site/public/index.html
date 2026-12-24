@@ -22,7 +22,12 @@
   header { background: var(--navy); color: #fff; margin-bottom: 18px; }
   header .wrap { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 14px 16px; }
   header h1 { font-size: 18px; margin: 0; flex: 1; white-space: nowrap; }
-  header .use { font-size: 13px; opacity: .85; }
+  #stat { padding-bottom: 0; display: flex; gap: 4px 20px; flex-wrap: wrap; align-items: center; font-size: 13px; color: var(--soft); margin-bottom: 14px; }
+  #stat b { color: var(--ink); }
+  #stat .left b { font-size: 16px; color: var(--ok); }
+  #stat .left.low b { color: var(--danger); }
+  #stat .gauge { display: inline-block; width: 140px; height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; vertical-align: middle; margin: 0 6px; }
+  #stat .gauge i { display: block; height: 100%; background: var(--blue); }
 
   .btn { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 8px; padding: 7px 13px; font-size: 14px; font-weight: 600; white-space: nowrap; text-decoration: none; }
   .btn:hover { border-color: var(--blue); }
@@ -86,7 +91,8 @@
   <p class="err" id="gate-err"></p>
 </div>
 <div id="app" class="hide">
-  <header><div class="wrap"><h1>VQN 영상 모으기</h1><span class="use" id="use"></span><a class="btn hide" id="hub" target="_blank" rel="noopener noreferrer">허브에서 보기 ↗</a></div></header>
+  <header><div class="wrap"><h1>VQN 영상 모으기</h1><a class="btn hide" id="hub" target="_blank" rel="noopener noreferrer">허브에서 보기 ↗</a></div></header>
+  <div class="wrap" id="stat"></div>
   <main class="wrap" id="main"><p class="empty">불러오는 중…</p></main>
 </div>
 <div id="toast" class="hide" role="status"></div>
@@ -202,6 +208,26 @@ function row(v) {
     <div class="acts">${v.status === 'new' ? btn('pick', '담기', true) + btn('skip', '제외') : btn('new', '되돌리기')}</div></div>`
 }
 
+// 오늘 쓴 양과 남은 양. 남은 것을 자동 찾기가 언제 쓰는지도 알려 준다.
+const when = (t, o) => new Date(t).toLocaleString('ko-KR', { timeZone: 'Asia/Seoul', ...o })
+function drawStat(d) {
+  const last = d.terms.reduce((a, t) => (t.last_run_at > a ? t.last_run_at : a), '')
+  const left = Math.max(0, d.search_limit - d.searches)
+  const reset = new Date(d.resets_at)
+  // 채워지는 날의 한국 아침 7시 30분(전날 22:30 UTC)과 오후 3시 30분(06:30 UTC)
+  const at = (h) => new Date(reset).setUTCHours(h, 30)
+  const morning = Date.now() < at(-2) ? Math.max(0, d.auto_until[0] - d.searches) : 0
+  const plan = !d.daily_on || !left ? '' : morning ? `아침 7시 30분에 ${morning}번, 남으면 오후 3시 30분에 마저 자동으로 씀`
+    : Date.now() < at(6) ? '오후 3시 30분에 남은 만큼 자동으로 씀' : ''
+  $('#stat').innerHTML = [
+    d.has_key ? `<span>오늘 찾기 <b>${d.searches}번</b> 씀<span class="gauge" role="img" aria-label="${d.search_limit}번 중 ${d.searches}번 씀"><i style="width:${Math.min(100, d.searches / d.search_limit * 100)}%"></i></span><span class="left ${left < d.manual ? 'low' : ''}"><b>${left}번</b> 남음</span> / 하루 ${d.search_limit}번${plan ? ` · ${plan}` : ''}</span>` : '',
+    d.has_key ? `<span>영상 정보 조회 <b>${d.units.toLocaleString()}</b> / ${d.unit_limit.toLocaleString()}</span>` : '',
+    d.has_key ? `<span>${when(reset, { hour: 'numeric' })}에 다시 채워짐</span>` : '',
+    last ? `<span>마지막 찾기 <b>${when(last, { month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</b></span>` : '',
+    `<span>모은 영상 <b>${d.videos.toLocaleString()}개</b></span>`
+  ].join('')
+}
+
 function draw() {
   const d = data
   if (d.topics) return drawTopics()
@@ -218,7 +244,7 @@ function draw() {
   const pages = Math.ceil(d.total / d.page)
   const page = Math.floor(view.offset / d.page) + 1
 
-  $('#use').textContent = d.has_key ? `오늘 찾기 ${d.searches} / ${d.search_limit}번` : ''
+  drawStat(d)
   $('#hub').classList.toggle('hide', !d.hub_key)
   if (d.hub_key) $('#hub').href = `${hubBase()}/#/youtube/connect/${code({ u: location.origin, k: d.hub_key })}`
 
@@ -235,8 +261,8 @@ function draw() {
     <p class="sub" style="margin:0 0 10px">${cc ? '조회수와 상관없이 HD 이상이고 장면이 쓸만해 보이는 것부터예요. 직접 찍은 영상인지 확인하고, 출처를 적어 쓰세요.' : '최근 3년, 4~20분 영상 중 조회 10만을 넘고 구독자보다 많이 본 것이에요 (100만 이상이면 큰 채널도). 기획 참고로만 봐요.'}${d.hidden ? ` 기준에 안 맞는 ${d.hidden.toLocaleString()}개는 숨겼어요.` : ''}</p>
     ${d.rows.length ? d.rows.map(row).join('') : `<p class="empty">${picked || d.hidden ? '고른 조건에 맞는 영상이 없어요.' : view.status === 'new' ? '아직 찾은 영상이 없어요.' : '여기에 해당하는 영상이 없어요.'}</p>`}
     ${pages > 1 ? `<div class="bar" style="justify-content:center;margin-top:16px"><button class="btn" data-page="-1" ${page <= 1 ? 'disabled' : ''}>이전</button>${page} / ${pages}<button class="btn" data-page="1" ${page >= pages ? 'disabled' : ''}>다음</button></div>` : ''}
-    <details class="terms" ${termsOpen ? 'open' : ''}><summary>검색어 ${on}개 · 하루 ${d.daily[view.lane]}개씩 · 한 바퀴 약 ${Math.ceil(on / d.daily[view.lane])}일</summary>
-      <p><label><input type="checkbox" id="daily" ${d.daily_on ? 'checked' : ''}> 매일 아침 7시 30분에 자동으로 찾기</label></p>
+    <details class="terms" ${termsOpen ? 'open' : ''}><summary>검색어 ${on}개</summary>
+      <p><label><input type="checkbox" id="daily" ${d.daily_on ? 'checked' : ''}> 매일 자동으로 찾기 — 소재, 꾸준한 주제, CC BY를 번갈아 하루 ${d.search_limit}번을 다 써요 (아침 7시 30분, 오후 3시 30분)</label></p>
       <form class="bar" id="add" style="gap:8px"><input name="sector" list="secs" placeholder="분야" aria-label="분야" class="grow" required><datalist id="secs">${sectors.map((s) => `<option value="${esc(s)}">`).join('')}</datalist><input name="term" placeholder="추가할 검색어" aria-label="추가할 검색어" class="grow" required><button class="btn">추가</button></form>
       ${sectors.map((s) => `<h3>${esc(s)}</h3>${terms.filter((t) => t.sector === s).map((t) =>
         `<label title="${t.last_run_at ? `마지막 ${esc(t.last_run_at.slice(0, 10))} · ${t.last_found ?? 0}개` : '아직 안 찾음'}"><input type="checkbox" data-term="${t.id}" ${t.active ? 'checked' : ''}> ${esc(t.term)}</label>`).join('')}`).join('')}

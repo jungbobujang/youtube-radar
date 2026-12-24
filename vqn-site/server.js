@@ -38,12 +38,15 @@ function pacificDayStart(now = new Date()) {
 // 이 장부에 적는 것은 이 서버뿐이라 하루에 한 번만 읽고 그 뒤로는 들고 있는 값에 더한다.
 let usedToday = null
 
+// 다음 태평양 0시 = 한도가 다시 채워지는 때. 오늘 0시의 36시간 뒤는 언제나 다음 날 낮이다.
+const nextReset = () => pacificDayStart(new Date(pacificDayStart().getTime() + 36 * 3600e3)).toISOString()
+
 async function readUsage(day) {
   const { data, error } = await supabase.from('yt_quota_log').select('units, source')
     .in('source', Object.values(SOURCE)).gte('used_at', pacificDayStart().toISOString()).limit(1000)
   if (error) throw error
   const sum = (s) => data.filter((r) => r.source === s).reduce((a, r) => a + Number(r.units), 0)
-  return { day, searches: sum(SOURCE.search), units: sum(SOURCE.unit) }
+  return { day, searches: sum(SOURCE.search), units: sum(SOURCE.unit), resets_at: nextReset() }
 }
 
 async function usageToday() {
@@ -173,7 +176,9 @@ app.listen(PORT, () => {
   console.log(`[server] http://localhost:${PORT}${YT_API_KEY ? '' : ' (YT_API_KEY 없음 — 찾기는 쉽니다)'}`)
   vqn.warm()
   if (YT_API_KEY) checkKey()
-  cron.schedule(VQN.CRON, () => {
-    vqn.daily().catch((err) => console.error('[vqn] 매일 찾기 실패:', err.message))
-  }, { timezone: 'Asia/Seoul' })
+  for (const auto of VQN.AUTO) {
+    cron.schedule(auto.cron, () => {
+      vqn.daily(auto).catch((err) => console.error('[vqn] 자동 찾기 실패:', err.message))
+    }, { timezone: 'Asia/Seoul' })
+  }
 })
