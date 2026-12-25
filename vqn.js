@@ -590,4 +590,4 @@ function createVqn({
   return { daily, run, estimate, tablesReady, seedTerms, warm, forget }
 }
 
-module.exports = { createVqn, VQN, ccSignals, EXCLUDE_RE }
+module.exports = { createVqn, VQN, ccSignals, EXCLUDE_RE, keep }
