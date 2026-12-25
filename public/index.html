@@ -2279,7 +2279,8 @@ async function renderVqn(panel) {
 
 // ---------------------------------------------------------------- 📰 뉴스 갱도
 
-const NW_NONE = { kind: '', channel: '', length: '', q: '' }
+const NW_NONE = { kind: '', channel: '', length: '', q: '', since: '' }
+const NW_PERIOD = { 7: '이번 주', 30: '한 달', 365: '1년', all: '역대' }
 const nw = { lane: 'videos', period: '30', ...NW_NONE, sort: 'views', hard: '', status: 'new', offset: 0 }
 const NW_LENGTH = { a: '3분 미만', b: '3~10분', c: '10분 이상' }
 const nwPost = (path, body) => api(path, { method: 'POST', body: JSON.stringify(body) })
@@ -2289,13 +2290,14 @@ const nwLanes = (cands) => `<div class="fmt">${[['videos', '🔥 많이 본 영�
   `<button class="fmt-b ${nw.lane === v ? 'fmt-on' : ''}" data-nlane="${v}">${t}</button>`).join('')}</div>`
 
 const nwBusy = (p) => (!p.running ? '' : `<p class="muted" id="nw-prog" style="margin:0 0 8px">⏳ ${nwBusyText(p)}</p>`)
-const nwBusyText = (p) => `${p.running === 'expand' ? '닮은 채널을 확인하는 중' : '영상을 모으는 중'}${p.total ? ` · ${p.done}/${p.total}곳` : '…'} (다른 화면을 봐도 계속돼요)`
+const nwBusyText = (p) => p.running === 'dig' ? `더 찾는 중 · 새 영상 ${fmt(p.found)}개 · ${fmt(p.done)}/${fmt(p.total)}유닛 (다른 화면을 봐도 계속돼요)` : `${p.running === 'expand' ? '닮은 채널을 확인하는 중' : '영상을 모으는 중'}${p.total ? ` · ${p.done}/${p.total}곳` : '…'} (다른 화면을 봐도 계속돼요)`
 
 function nwDone(r) {
   if (!r) return ''
   const stop = r.aborted === 'quota' ? '오늘 할당량이 바닥나서 여기까지만 했어요. 오후 4~5시쯤 다시 채워져요.'
     : r.aborted === 'budget' ? '오늘 할당량을 아끼려고 여기까지만 했어요. 나머지는 내일 이어서 해요.' : ''
-  const did = r.what === 'expand'
+  const did = r.what === 'dig' ? (r.added ? `새 영상 ${fmt(r.added)}개를 찾았어요${r.hard ? ` (정치·사건 ${fmt(r.hard)}개 포함)` : ''}` : '이번에는 새로 나온 영상이 없어요')
+    : r.what === 'expand'
     ? `채널 ${fmt(r.checked)}곳을 확인해 ${fmt(r.found)}곳을 찾았어요${r.terms?.length ? ` (찾은 말: ${r.terms.join(', ')})` : ''}`
     : `채널 ${fmt(r.channels)}곳에서 많이 본 영상 ${fmt(r.hits)}개를 모았어요`
   return [did, `${fmt(r.units)}유닛`, stop, r.missed?.length ? `못 넣은 채널: ${r.missed.join(', ')}` : '',
@@ -2325,7 +2327,8 @@ function nwWatch() {
         return nwWatch()
       }
       await render()
-      nwNote($('#panel'), nwDone(p.last))
+      // 더 찾기의 결과는 단추 옆에 남으므로 따로 알리지 않는다
+      if (p.last?.what !== 'dig' || nw.lane !== 'videos') nwNote($('#panel'), nwDone(p.last))
       refreshStatus()
     } catch { nwWatch() }
   }, 2500)
@@ -2359,6 +2362,20 @@ function nwRow(v) {
   })
 }
 
+// 찾기 줄. 늘 보인다. 누를 때마다 고른 기간 안에서 아직 안 읽은 옛 영상으로 거슬러 간다.
+function nwDig(d) {
+  const p = d.progress
+  const last = p.last?.what === 'dig' ? p.last : null
+  const hint = d.dig.left ? `누를 때마다 '${NW_PERIOD[nw.period]}' 안에서 안 읽은 영상을 거슬러 찾아요 · 아직 남은 채널 ${fmt(d.dig.left)}곳`
+    : `'${NW_PERIOD[nw.period]}' 안은 다 읽었어요. ${nw.period === 'all' ? '새로 올라온 영상만 더 찾아요' : '기간을 넓히면 더 찾을 수 있어요'}`
+  return `<div class="filters" style="flex-wrap:wrap;margin-bottom:6px">
+      <button class="btn" id="nw-dig" ${p.running ? 'disabled' : ''}>${p.running === 'dig' ? '⏳ 찾는 중…' : '🔎 영상 더 찾기'}</button>
+      <span class="muted" style="white-space:normal;flex:1 1 260px;min-width:0">${hint} · 한 번에 약 ${fmt(d.dig.units)}유닛</span></div>
+    ${p.running ? nwBusy(p) : last ? `<div class="filters" style="flex-wrap:wrap;margin-bottom:8px"><span><b>방금 찾기</b> · ${esc(nwDone(last))}</span>
+      ${last.added && !nw.since ? `<button class="btn-ghost btn-sm" id="nw-since">새로 찾은 것만 보기</button>` : ''}
+      ${nw.since ? '<button class="btn-ghost btn-sm" id="nw-all">전부 보기</button>' : ''}</div>` : ''}`
+}
+
 async function renderNews(panel) {
   if (nw.lane !== 'videos') return renderNewsChannels(panel)
   const d = await api(`/api/news?${new URLSearchParams(nw)}`)
@@ -2379,12 +2396,12 @@ async function renderNews(panel) {
     <option value="">${all}</option>${list.map(([v, t]) => `<option value="${esc(v)}" ${nw[key] === v ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>`
   const pages = Math.ceil(d.total / d.page)
   const page = Math.floor(nw.offset / d.page) + 1
-  const picked = Object.keys(NW_NONE).some((k) => nw[k])
+  const picked = Object.keys(NW_NONE).some((k) => k !== 'since' && nw[k])
 
   panel.innerHTML = `
     ${shaftBar()}
     <div class="filters" style="flex-wrap:wrap">${nwLanes(d.cands)}
-      <div class="fmt">${[['7', '이번 주'], ['30', '한 달'], ['365', '1년'], ['all', '역대']].map(([v, t]) =>
+      <div class="fmt">${['7', '30', '365', 'all'].map((v) => [v, NW_PERIOD[v]]).map(([v, t]) =>
         `<button class="fmt-b ${nw.period === v ? 'fmt-on' : ''}" data-nperiod="${v}">${t}</button>`).join('')}</div></div>
     <div class="filters" style="flex-wrap:wrap">
       <select id="nw-sort" aria-label="순서">${[['views', '조회수 순'], ['multiple', '평소보다 크게 터진 순'], ['talk', '댓글 많이 달린 순'], ['new', '최근 올린 순']]
@@ -2398,7 +2415,7 @@ async function renderNews(panel) {
       <label class="cat"><input type="checkbox" id="nw-hard" ${nw.hard ? 'checked' : ''}> 정치·사건도 보기</label>
       ${picked ? '<button class="btn-ghost btn-sm" id="nw-clear">✕ 고른 것 풀기</button>' : ''}
     </div>
-    ${nwBusy(d.progress)}
+    ${nwDig(d)}
     ${d.words.length ? `<div class="filters" style="flex-wrap:wrap;gap:6px"><span class="muted">여러 채널에서 함께 터진 말</span>${d.words.map((w) =>
       `<button class="chip-kw" data-nw="${esc(w.w)}" title="채널 ${w.channels}곳 · 영상 ${w.videos}개">${esc(w.w)} <span class="muted">${w.channels}곳</span></button>`).join('')}</div>` : ''}
     <p class="muted" style="margin:0 0 8px"><span data-count="${d.total}">${d.total}건</span> · 조회 10만을 넘은 영상 중 그 채널 평소의 3배거나, 구독자보다 많이 봤거나, 100만을 넘긴 것${
@@ -2416,6 +2433,12 @@ async function renderNews(panel) {
     s.onchange = () => go({ [s.dataset.nf]: s.value, ...(s.dataset.nf === 'kind' ? { channel: '' } : {}) })
   })
   panel.querySelectorAll('[data-nw]').forEach((b) => { b.onclick = () => go({ q: b.dataset.nw }) })
+  $('#nw-dig').onclick = (e) => {
+    nw.since = ''
+    nwRun(panel, e.target, { what: 'dig', period: nw.period, kind: nw.kind, channel: nw.channel })
+  }
+  if ($('#nw-since')) $('#nw-since').onclick = () => go({ ...NW_NONE, since: d.progress.last.at })
+  if ($('#nw-all')) $('#nw-all').onclick = () => go({ since: '' })
   $('#nw-sort').onchange = (e) => go({ sort: e.target.value })
   $('#nw-hard').onchange = (e) => go({ hard: e.target.checked ? '1' : '' })
   $('#nw-q').onchange = (e) => go({ q: e.target.value.trim() })
