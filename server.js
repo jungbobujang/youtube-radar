@@ -6,6 +6,7 @@ const cron = require('node-cron')
 const { createClient } = require('@supabase/supabase-js')
 const { createHmac } = require('crypto')
 const { createVqn, VQN } = require('./vqn')
+const { createNews, NEWS } = require('./news')
 
 const {
   YT_API_KEY,
@@ -1300,7 +1301,9 @@ async function readSettings() {
     // 🔥 HOT 주간 탐사만 기본 on 이다. 끄면 'hot_weekly_off' 행이 생긴다.
     hotWeeklyOn: !flags.has('hot_weekly_off'),
     // 📺 VQN 매일 찾기도 기본 on (표가 없으면 켜져 있어도 돌지 않는다)
-    vqnDailyOn: !flags.has('vqn_daily_off')
+    vqnDailyOn: !flags.has('vqn_daily_off'),
+    // 📰 뉴스 매일 모으기도 기본 on (표가 없거나 시작하지 않았으면 돌지 않는다)
+    newsDailyOn: !flags.has('news_daily_off')
   }
 }
 
@@ -2398,7 +2401,7 @@ app.use(express.json())
 // 자주 여는 목록은 만들어 둔 응답을 바로 주고 뒤에서 새로 만든다.
 //   - 담기·빼기·설정처럼 무언가 바꾸는 요청이 끝나면 전부 버린다 → 바꾼 것이 바로 보인다
 //   - 수집이나 활력 계산이 끝나면 새로 만들고, 그동안은 이전 것을 준다
-//   - 📺 VQN 은 다른 표를 쓰므로 거기서 한 일은 이 목록들과 무관하다
+//   - 📺 VQN 과 📰 뉴스는 다른 표를 쓰므로 거기서 한 일은 이 목록들과 무관하다
 //   - DB 를 직접 고친 경우는 SCREEN_FRESH_MS 뒤에 연 다음 번부터 보인다
 const SCREEN_FRESH_MS = 60e3
 const SCREEN_MAX = 60 // 필터 조합이 끝없이 쌓이지 않게
@@ -2488,8 +2491,8 @@ function rebuildScreens(delay) {
 }
 
 app.use('/api', (req, res, next) => {
-  const changes = !['GET', 'HEAD', 'OPTIONS'].includes(req.method) 
-    && req.path !== '/login' && !req.path.startsWith('/vqn/')
+  const changes = !['GET', 'HEAD', 'OPTIONS'].includes(req.method)
+    && req.path !== '/login' && !req.path.startsWith('/vqn/') && !req.path.startsWith('/news/')
   if (changes) res.on('finish', () => { if (res.statusCode < 400) { dropScreens(); vqn.forget() } })
   if (req.path === '/hot') vqn.warm() // 첫 화면을 여는 동안 VQN 칸도 새로 읽어 둔다
   next()
@@ -2835,7 +2838,8 @@ const SETTING_FLAGS = {
   prospect: { value: 'prospect_on', label: '새 광맥 자동 탐사' },
   // 기본이 on 이라 '꺼 두었다' 는 사실을 행으로 남긴다 (다른 토글과 반대)
   hotWeekly: { value: 'hot_weekly_off', label: 'HOT 주간 탐사 끔', inverted: true },
-  vqnDaily: { value: 'vqn_daily_off', label: 'VQN 매일 찾기 끔', inverted: true }
+  vqnDaily: { value: 'vqn_daily_off', label: 'VQN 매일 찾기 끔', inverted: true },
+  newsDaily: { value: 'news_daily_off', label: '뉴스 매일 모으기 끔', inverted: true }
 }
 
 // 설정 행은 yt_watches 에 type='setting' 으로 들어간다. 그런데 초기 스키마의
@@ -4053,6 +4057,7 @@ async function estimateDailyUnits() {
   }
 
   if (settings.vqnDailyOn) by['VQN 매일 찾기'] = await vqn.estimate()
+  if (settings.newsDailyOn) by['뉴스 모으기'] = await news.estimate()
 
   const value = {
     total: Object.values(by).reduce((a, b) => a + b, 0),
@@ -4149,6 +4154,21 @@ const vqn = createVqn({
   unitsToday: async () => (await unitsTodayFromDb())?.units ?? readUnitsToday()
 })
 
+// 📰 뉴스 갱도 — 뉴스 채널에서 많이 본 영상 모으기, 닮은 채널 찾기 (news.js)
+const news = createNews({
+  app, supabase, requireAuth, ytGet, parseDuration, isQuotaError, sendYtError, addUnitsToday,
+  logFailure, readSettings, toggleSetting, resolveChannelId, interestKeywords, extractKeywords, sensitiveHits,
+  watchedChannelIds, dismissedChannelIds,
+  unitsToday: async () => (await unitsTodayFromDb())?.units ?? readUnitsToday(),
+  // 담은 영상만 후보함이 읽는 표로 옮긴다
+  copyToRadar: async (id) => {
+    const items = await fetchVideoDetails([id])
+    addUnitsToday(1, 'news')
+    if (items.length === 0) throw new Error('유튜브에서 영상을 찾지 못했어요')
+    await saveVideos(items, 'news', { includeKws: [], excludeKws: [], categoryIds: [] })
+  }
+})
+
 app.use(express.static(path.join(__dirname, 'public')))
 
 // 재시작할 때마다 수집을 돌리면 배포 한 번에 한 사이클씩 태운다.
@@ -4214,6 +4234,14 @@ app.listen(PORT, () => {
   // 📺 VQN — 매일 아침, 정규 수집이 끝난 뒤 남은 할당량으로 돈다
   cron.schedule(VQN.CRON, () => {
     vqn.daily().catch((err) => console.error('[vqn] 매일 찾기 실패:', err.message))
+  }, { timezone: COLLECT_TZ })
+
+  // 📰 뉴스 — 매일 아침 모으고, 토요일에 닮은 채널을 찾는다
+  cron.schedule(NEWS.CRON, () => {
+    news.daily().catch((err) => console.error('[news] 매일 모으기 실패:', err.message))
+  }, { timezone: COLLECT_TZ })
+  cron.schedule(NEWS.EXPAND_CRON, () => {
+    news.weekly().catch((err) => console.error('[news] 닮은 채널 찾기 실패:', err.message))
   }, { timezone: COLLECT_TZ })
 
   // 🔥 HOT 탐사 — 일요일 저녁 한 번 (기본 on, 감시 관리에서 끌 수 있다)

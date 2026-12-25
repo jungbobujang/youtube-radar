@@ -468,6 +468,71 @@ drop table if exists public.yt_vqn_terms;
 
 ---
 
+## 0-K. 📰 뉴스 갱도 (v2.3) — ✅ 실행 완료 (2026-12-25)
+
+💎 광산에 `📰 뉴스` 칩이 생깁니다. 뉴스 채널에서 **많이 본 영상**을 모으고,
+세워 둔 기준으로 **참고할 만한 채널**을 찾아 목록을 늘립니다. 기존 표는 건드리지 않습니다.
+
+```sql
+create table if not exists public.yt_news_channels (
+  channel_id  text primary key,
+  title       text not null,
+  handle      text,
+  kind        text not null,
+  status      text not null default 'on' check (status in ('on', 'off', 'cand', 'weak', 'skip')),
+  subscribers bigint,
+  usual_views bigint,
+  score       int,
+  why         jsonb,
+  source      text,
+  added_at    timestamptz not null default now(),
+  checked_at  timestamptz,
+  popular_at  timestamptz
+);
+
+create table if not exists public.yt_news_videos (
+  video_id      text primary key,
+  channel_id    text not null references public.yt_news_channels(channel_id) on delete cascade,
+  title         text not null,
+  published_at  timestamptz not null,
+  duration_sec  int not null default 0,
+  views         bigint not null default 0,
+  likes         bigint not null default 0,
+  comments      bigint not null default 0,
+  status        text not null default 'new' check (status in ('new', 'pick', 'skip')),
+  first_seen_at timestamptz not null default now(),
+  checked_at    timestamptz not null default now()
+);
+
+create index if not exists yt_news_videos_channel_idx on public.yt_news_videos (channel_id);
+
+alter table public.yt_news_channels enable row level security;
+alter table public.yt_news_videos enable row level security;
+
+NOTIFY pgrst, 'reload schema';
+```
+
+- 채널 `status`: `on` 모으는 중 · `off` 뺌 · `cand` 권하는 중 · `weak` 확인했지만 기준 미달 · `skip` 관심없음
+- 서비스 키로만 접근합니다. 정책을 만들지 않아 anon 키로는 아무것도 못 읽습니다.
+
+### 실행하면
+
+- 서버를 다시 띄울 필요는 없습니다. `💎 광산 › 📰 뉴스` 에서 `▶ 넣고 모으기` 를 누르면 시작합니다.
+- 누르기 전에는 아무것도 모으지 않고 할당량도 쓰지 않습니다.
+
+### 실행 안 하면
+
+`📰 뉴스` 칩이 안내 문구만 보여 주고 나머지는 그대로 돕니다.
+
+### 되돌리려면
+
+```sql
+drop table if exists public.yt_news_videos;
+drop table if exists public.yt_news_channels;
+```
+
+---
+
 ## 0. ✅ 에버그린·포화도 함수 — 실행 완료
 
 **상태: ✅ 실행·동작 확인 (2026-08-17).** 서버를 다시 띄워 확인한 결과 `[metric] ... 실패`
