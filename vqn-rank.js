@@ -26,6 +26,14 @@ function sceneScore(v) {
 }
 const isUsable = (v) => v.definition === 'hd' && sceneScore(v) >= 0
 
+// 쓸만한 것 중에서는 한국 것, 최근 것을 먼저 보인다. 나머지도 숨기지 않고 뒤에 둔다.
+function footageScore(v, now = Date.now()) {
+  const days = v.published_at ? (now - Date.parse(v.published_at)) / 864e5 : Infinity
+  const countries = tagValues(v.cc_flags, 'n')
+  return sceneScore(v) + (countries[0] === '한국' ? 60 / countries.length : 0)
+    + (days <= 90 ? 40 : days <= 365 ? 25 : days <= 730 ? 10 : 0)
+}
+
 // ---- 제목에서 보이는 끌리는 점
 const HOOKS = [
   ['이유·질문', /왜|이유|까닭|어떻게|무엇|뭐가|\?|\bwhy\b|\bhow\b/i],
@@ -173,4 +181,4 @@ function steadyTopics(videos, names, now = Date.now()) {
   return kept
 }
 
-module.exports = { BURST, isBurst, burstScore, isUsable, sceneScore, hooksOf, steadyTopics, topicMatcher, wordsOf }
+module.exports = { BURST, isBurst, burstScore, isUsable, sceneScore, footageScore, hooksOf, steadyTopics, topicMatcher, wordsOf }

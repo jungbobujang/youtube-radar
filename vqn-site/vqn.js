@@ -7,7 +7,7 @@
 // 표(yt_vqn_*)는 레이더에 붙어 있던 때 것을 그대로 쓴다. 만드는 SQL 은 저장소 TODO-SQL.md 0-J.
 const { timingSafeEqual } = require('crypto')
 const { TAG_VERSION, TAG_NAMES, tagsOf, tagValues, termCountries } = require('./vqn-tags')
-const { isBurst, burstScore, isUsable, sceneScore, hooksOf, steadyTopics } = require('./vqn-rank')
+const { isBurst, burstScore, isUsable, footageScore, hooksOf, steadyTopics } = require('./vqn-rank')
 
 const VQN = {
   // 하루 두 번 자동으로 찾는다(한국 시간). until 은 그때까지 채울 하루 검색 횟수.
@@ -241,7 +241,7 @@ function createVqn({
     .map((v) => {
       const one = (x) => (x == null ? [] : [x])
       return {
-        v, good: lane === 'cc' ? isUsable(v) : isBurst(v), score: lane === 'cc' ? sceneScore(v) : burstScore(v),
+        v, good: lane === 'cc' ? isUsable(v) : isBurst(v), score: lane === 'cc' ? footageScore(v) : burstScore(v),
         sector: one(v.sector), length: one(lengthOf(v.duration_sec)), year: one(yearOf(v.published_at)),
         ...Object.fromEntries(Object.entries(TAG_NAMES).map(([k, [prefix]]) => [k, tagValues(v.cc_flags, prefix)]))
       }
@@ -269,14 +269,25 @@ function createVqn({
   const termFits = (t, { sector, country }) => (!sector || t.sector === sector)
     && (!country || termCountries(t.term).includes(country))
 
+  // CC BY 화면은 한국 검색어를 셋 돌릴 때 다른 나라 것을 하나 돌린다. 한쪽이 떨어지면 다른 쪽이 채운다.
+  function koreaFirst(list) {
+    const isKorean = (t) => t.region === 'KR' || termCountries(t.term).includes('한국')
+    const korean = list.filter(isKorean)
+    const others = list.filter((t) => !isKorean(t))
+    const out = []
+    while (korean.length || others.length) out.push(...korean.splice(0, 3), ...others.splice(0, 1))
+    return out
+  }
+
   async function nextTerms(lane, limit, only = {}) {
     const { data, error } = await supabase
       .from('yt_vqn_terms').select('*').eq('lane', lane).eq('active', true)
       .order('last_run_at', { ascending: true, nullsFirst: true })
       .order('id', { ascending: true })
-      .limit(only.sector || only.country ? 1000 : limit)
+      .limit(1000)
     if (error) throw error
-    return (data ?? []).filter((t) => termFits(t, only)).slice(0, limit)
+    const list = data.filter((t) => termFits(t, only))
+    return (lane === 'cc' ? koreaFirst(list) : list).slice(0, limit)
   }
 
   // 자동으로 돌릴 검색어 n개. 소재 → 꾸준한 주제 → CC BY 를 번갈아 하나씩, 오래 안 돌린 것부터 고른다.
@@ -292,7 +303,7 @@ function createVqn({
     const lanes = [
       due.filter((t) => t.lane === 'topic' && !isSteady(t)),
       due.filter(isSteady).map((t) => ({ ...t, steady: true })),
-      due.filter((t) => t.lane === 'cc')
+      koreaFirst(due.filter((t) => t.lane === 'cc'))
     ]
     const picked = []
     while (lanes.some((l) => l.length)) for (const l of lanes) if (l.length) picked.push(l.shift())
@@ -356,8 +367,9 @@ function createVqn({
     const ago = (days) => new Date(Date.now() - days * 864e5).toISOString()
     if (term.lane === 'cc') {
       Object.assign(params, {
-        videoLicense: 'creativeCommon', videoDefinition: 'high', order: ['relevance', 'viewCount', 'date'][turn],
-        publishedAfter: `${VQN.CC_AFTER}T00:00:00Z`
+        videoLicense: 'creativeCommon', videoDefinition: 'high', order: 'relevance',
+        // 세 번에 두 번은 최근 것만, 한 번은 예전 것까지 찾는다
+        publishedAfter: [ago(365), ago(90), `${VQN.CC_AFTER}T00:00:00Z`][turn]
       })
     } else {
       // 조회수순은 쇼츠가 덮어 버린다. 4~20분으로 좁혀 검색 한 번을 롱폼에만 쓴다.
@@ -475,6 +487,19 @@ function createVqn({
     if (!(await isDailyOn())) return console.log('[vqn] 매일 찾기가 꺼져 있습니다')
     if ((await usageToday()).searches >= until) return console.log(`[vqn] 오늘 ${until}번을 이미 다 썼습니다`)
     if (!(await run(autoTerms, until))) console.log('[vqn] 다른 찾기가 돌고 있어 이번 자동 찾기는 건너뜁니다')
+  }
+
+  // 검색어 묶음은 공개 저장소에 두지 않고 환경변수로 받는다. 이미 있는 것은 건드리지 않아 꺼 둔 것도 그대로다.
+  // 한국 장면 CC BY 검색어: [[분야, 검색어], ...]
+  async function seedTerms() {
+    if (!process.env.VQN_SEED_CC || !(await tablesReady())) return
+    const rows = JSON.parse(process.env.VQN_SEED_CC).map(([sector, term]) => ({
+      lane: 'cc', sector, keyword: '', term, region: 'KR', lang: /[가-힣]/.test(term) ? 'ko' : ''
+    }))
+    const { data, error } = await supabase.from('yt_vqn_terms')
+      .upsert(rows, { onConflict: 'lane,term', ignoreDuplicates: true }).select('id')
+    if (error) throw error
+    if (data.length) console.log(`[vqn] 검색어 ${data.length}개 넣음`)
   }
 
   // ---- 화면용 API
@@ -636,7 +661,7 @@ function createVqn({
     res.json({ daily_on: on })
   }))
 
-  return { daily, refreshOld, warm }
+  return { daily, refreshOld, warm, seedTerms }
 }
 
 module.exports = { createVqn, VQN }

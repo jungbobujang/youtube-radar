@@ -9,7 +9,7 @@
 // 표가 없으면(TODO-SQL.md 0-J) 갱도만 안내 화면으로 바뀌고 나머지는 그대로 돈다.
 const { timingSafeEqual } = require('crypto')
 const { TAG_VERSION, TAG_NAMES, tagsOf, tagValues, termCountries } = require('./vqn-tags')
-const { isBurst, burstScore, isUsable, sceneScore, hooksOf, steadyTopics } = require('./vqn-rank')
+const { isBurst, burstScore, isUsable, footageScore, hooksOf, steadyTopics } = require('./vqn-rank')
 
 const VQN = {
   CRON: '30 7 * * *',       // 07:30 KST. 할당량이 리셋되기 전(16~17시), 정규 수집 2회가 모두 끝난 뒤다
@@ -241,7 +241,7 @@ function createVqn({
     .map((v) => {
       const one = (x) => (x == null ? [] : [x])
       return {
-        v, good: lane === 'cc' ? isUsable(v) : isBurst(v), score: lane === 'cc' ? sceneScore(v) : burstScore(v),
+        v, good: lane === 'cc' ? isUsable(v) : isBurst(v), score: lane === 'cc' ? footageScore(v) : burstScore(v),
         sector: one(v.sector), length: one(lengthOf(v.duration_sec)), year: one(yearOf(v.published_at)),
         ...Object.fromEntries(Object.entries(TAG_NAMES).map(([k, [prefix]]) => [k, tagValues(v.cc_flags, prefix)]))
       }

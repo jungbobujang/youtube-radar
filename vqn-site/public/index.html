@@ -255,10 +255,10 @@ function draw() {
     <div class="bar" style="gap:8px"><b>${d.total.toLocaleString()}개</b>
       ${view.topic ? `<button class="btn" data-do="untopic">${esc(view.topic)} ✕</button>` : ''}
       ${view.status !== 'new' ? '' : `<select id="min" aria-label="기준">${(cc ? [['', '쓸만한 것만'], ['all', '전부 보기']] : [['', '조회 10만 이상'], ['50', '조회 50만 이상'], ['100', '조회 100만 이상'], ['all', '전부 보기']]).map(([v, t]) => `<option value="${v}" ${view.min === v ? 'selected' : ''}>${t}</option>`).join('')}</select>`}
-      <select id="sort" aria-label="순서">${[['best', cc ? '쓰기 좋은 순' : '크게 터진 순'], ['new', '새로 찾은 순'], ...(cc ? [] : [['views', '조회수 순'], ['reach', '구독자 대비 순']])].map(([v, t]) => `<option value="${v}" ${view.sort === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+      <select id="sort" aria-label="순서">${[['best', cc ? '한국·최신 먼저' : '크게 터진 순'], ['new', '새로 찾은 순'], ...(cc ? [] : [['views', '조회수 순'], ['reach', '구독자 대비 순']])].map(([v, t]) => `<option value="${v}" ${view.sort === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
       ${d.has_key ? `<button class="btn" data-do="run" ${d.running || !n ? 'disabled' : ''}>${d.running ? '찾는 중…' : !left ? '오늘 찾기를 다 썼어요' : !n ? '맞는 검색어가 없어요' : `${aim ? `${esc(aim)}만 ` : ''}지금 찾기 (${n}번)`}</button>` : ''}
       ${view.status === 'pick' && d.rows.length && d.hub_url ? `<button class="btn pri" data-do="send">이 화면의 ${d.rows.length}개를 허브로 보내기</button>` : ''}</div>
-    <p class="sub" style="margin:0 0 10px">${cc ? '조회수와 상관없이 HD 이상이고 장면이 쓸만해 보이는 것부터예요. 직접 찍은 영상인지 확인하고, 출처를 적어 쓰세요.' : '최근 3년, 4~20분 영상 중 조회 10만을 넘고 구독자보다 많이 본 것이에요 (100만 이상이면 큰 채널도). 기획 참고로만 봐요.'}${d.hidden ? ` 기준에 안 맞는 ${d.hidden.toLocaleString()}개는 숨겼어요.` : ''}</p>
+    <p class="sub" style="margin:0 0 10px">${cc ? '조회수와 상관없이 HD 이상이고 장면이 쓸만한 것 중 한국 것, 최근 것부터예요. 직접 찍은 영상인지 확인하고, 출처를 적어 쓰세요.' : '최근 3년, 4~20분 영상 중 조회 10만을 넘고 구독자보다 많이 본 것이에요 (100만 이상이면 큰 채널도). 기획 참고로만 봐요.'}${d.hidden ? ` 기준에 안 맞는 ${d.hidden.toLocaleString()}개는 숨겼어요.` : ''}</p>
     ${d.rows.length ? d.rows.map(row).join('') : `<p class="empty">${picked || d.hidden ? '고른 조건에 맞는 영상이 없어요.' : view.status === 'new' ? '아직 찾은 영상이 없어요.' : '여기에 해당하는 영상이 없어요.'}</p>`}
     ${pages > 1 ? `<div class="bar" style="justify-content:center;margin-top:16px"><button class="btn" data-page="-1" ${page <= 1 ? 'disabled' : ''}>이전</button>${page} / ${pages}<button class="btn" data-page="1" ${page >= pages ? 'disabled' : ''}>다음</button></div>` : ''}
     <details class="terms" ${termsOpen ? 'open' : ''}><summary>검색어 ${on}개</summary>
