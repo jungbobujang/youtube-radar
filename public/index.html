@@ -2150,7 +2150,7 @@ async function renderVqn(panel) {
     </div>
     <div class="filters" style="flex-wrap:wrap">
       ${vq.topic ? `<button class="btn-ghost btn-sm" id="vq-untopic">📚 ${esc(vq.topic)} ✕</button>` : ''}
-      <select id="vq-sort">${[['best', cc ? '쓰기 좋은 순' : '크게 터진 순'], ['new', '새로 찾은 순'], ...(cc ? [] : [['views', '조회수 순'], ['reach', '구독자 대비 순']])]
+      <select id="vq-sort">${[['best', cc ? '한국·최신 먼저' : '크게 터진 순'], ['new', '새로 찾은 순'], ...(cc ? [] : [['views', '조회수 순'], ['reach', '구독자 대비 순']])]
         .map(([v, t]) => `<option value="${v}" ${vq.sort === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
       ${vq.status !== 'new' ? '' : `<select id="vq-min">${(cc ? [['', '쓸만한 것만'], ['all', '전부 보기']]
         : [['', '조회 10만 이상'], ['50', '조회 50만 이상'], ['100', '조회 100만 이상'], ['all', '전부 보기']])

@@ -174,7 +174,8 @@ async function checkKey() {
 
 app.listen(PORT, () => {
   console.log(`[server] http://localhost:${PORT}${YT_API_KEY ? '' : ' (YT_API_KEY 없음 — 찾기는 쉽니다)'}`)
-  vqn.warm()
+  // 넣은 검색어까지 읽히도록 넣고 나서 읽는다
+  vqn.seedTerms().catch((err) => console.error('[vqn] 검색어 넣기 실패:', err.message)).then(() => vqn.warm())
   if (YT_API_KEY) checkKey()
   for (const auto of VQN.AUTO) {
     cron.schedule(auto.cron, () => {
