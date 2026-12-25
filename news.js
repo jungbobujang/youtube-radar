@@ -27,7 +27,7 @@ const NEWS = {
   FRESH_DAYS: 14,            // 올린 지 이만큼까지는 매일 숫자를 고친다
   OLD_DAYS: 25,              // 유튜브 규칙: 받아 온 정보는 30일 안에 새로 고치거나 지운다
   KEEP_DAYS: 60,             // 이보다 오래된 영상은
-  KEEP_OLD: 500,             // 채널마다 많이 본 순으로 이만큼만 남긴다 (방송사가 표를 채우지 않게)
+  KEEP_OLD: 1000,            // 채널마다 많이 본 순으로 이만큼만 남긴다 (방송사가 표를 채우지 않게)
   REFRESH_MAX: 2000,         // 하루에 숫자를 고칠 영상 수 (50개당 1유닛)
   SEARCHES: 3,               // 늘리기 한 번에 쓰는 검색 (1번 = 100유닛)
   SEARCH_DAYS: 365,
@@ -35,6 +35,10 @@ const NEWS = {
   RECHECK_DAYS: 30,
   AUTO_STOP: 8000,           // 자동은 오늘 사용량이 여기 닿으면 멈춘다 (한도 10,000)
   MANUAL_STOP: 9500,
+  DIG_UNITS: 400,            // [더 찾기] 한 번에 쓰는 양
+  DIG_STOP: 8500,            // 손으로 여러 번 눌러도 밤 수집 몫은 남긴다
+  DIG_PAGES: 4,              // 채널 하나를 이만큼 읽고 다음 채널로 넘어간다
+  DIG_RECENT_HOURS: 6,       // 최근 영상을 읽은 지 이만큼 지났으면 그것부터 읽는다
   AT_ONCE: 4,
   TOGETHER: 3,               // 채널 몇 곳의 제목에 함께 나와야 '여러 곳에서 터진 말'로 보나
   PAGE: 40,
@@ -100,6 +104,15 @@ const LOOSE_RE = /(인데|는데|은데|더니|면서|지만|려고|려면|자�
 
 const LENGTHS = { a: [0, 180], b: [180, 600], c: [600, null] }
 const PERIODS = { 7: 7, 30: 30, 365: 365, all: null }
+
+// [더 찾기]가 채널마다 어디까지 거슬러 읽었는지. why 칸(jsonb)에 함께 적어 두어 다음에 그 뒤부터 잇는다.
+// recent: 올린 순(UULF)  { list, token, pages, at: 여기까지 읽음, end }
+// popular: 많이 본 순(UULP) — '역대'에서만 읽는다
+const digLeft = (c, days) => {
+  const { recent = {}, popular = {} } = c.why?.dig ?? {}
+  const deeper = !recent.end && (days == null || !recent.at || ageDays(recent.at) < days)
+  return days == null && !popular.end ? 'popular' : deeper ? 'recent' : null
+}
 
 const median = (list) => (list.length ? [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)] : null)
 const ageDays = (iso) => (Date.now() - Date.parse(iso)) / DAY
@@ -181,7 +194,7 @@ function createNews({
 }) {
   let ready = false
   // 도는 중인 일. 몇 분 걸릴 수 있어 화면은 기다리지 않고 진행 상황만 물어본다.
-  const state = { running: null, done: 0, total: 0, last: null }
+  const state = { running: null, done: 0, total: 0, found: 0, last: null }
 
   // 없다는 답은 기억하지 않는다. SQL 을 실행하면 재시작 없이 바로 켜져야 한다.
   async function tablesReady() {
@@ -357,7 +370,7 @@ function createNews({
     const hits = [...found.values()].filter((v) => isHit(v, usual, c.subscribers)).map((v) => ({ ...v, channel_id: c.channel_id }))
     await saveVideos(hits)
     await patchChannel(c.channel_id, patch)
-    return { seen: found.size, hits: hits.length }
+    return { seen: found.size, hits: hits.length, videos: hits, patch }
   }
 
   // 이미 쌓인 영상의 조회수를 고친다. 유튜브에서 사라진 영상은 목록에서도 지운다.
@@ -400,7 +413,7 @@ function createNews({
   // 일 하나를 돌린다. 겹쳐 돌지 않게 하고, 쓴 양은 조금씩 장부에 적어 도중에 꺼져도 남긴다.
   async function exclusive(name, stop, job) {
     if (state.running) return null
-    Object.assign(state, { running: name, done: 0, total: 0 })
+    Object.assign(state, { running: name, done: 0, total: 0, found: 0 })
     const report = { what: name, at: new Date().toISOString(), units: 0, missed: [], errors: [] }
     let unsaved = 0
     const flush = () => { if (unsaved) addUnitsToday(unsaved, 'news'); unsaved = 0 }
@@ -469,6 +482,124 @@ function createNews({
     if (only || report.aborted) return
     report.refreshed = await refreshVideos(spend, report.at)
     report.dropped = await dropOld()
+  })
+
+  // 목록 한 쪽을 읽고, 처음 보는 영상 중 많이 본 것을 돌려준다. 어디까지 읽었는지는 spot 에 적는다.
+  async function digPage(c, lane, spot, spend, known) {
+    spot.list ??= lane === 'popular' ? 'UULP' : 'UULF'
+    let data
+    try {
+      data = await ytGet('playlistItems', {
+        part: 'contentDetails', playlistId: listOf(spot.list, c.channel_id), maxResults: 50, pageToken: spot.token
+      })
+    } catch (err) {
+      spend(1)
+      // 이어 읽을 자리가 더는 통하지 않으면 처음부터. 이미 읽은 날짜는 아래에서 건너뛴다.
+      if (err.status === 400 && spot.token) { spot.token = null; return [] }
+      if (err.status !== 404) throw err
+      if (spot.list === 'UULF') Object.assign(spot, { list: 'UU', token: null })
+      else spot.end = true
+      return []
+    }
+    spend(1)
+    const items = (data.items ?? []).map((x) => x.contentDetails).filter((x) => x?.videoId)
+    const oldest = items.map((x) => x.videoPublishedAt).filter(Boolean).sort()[0]
+    spot.token = data.nextPageToken ?? null
+    spot.pages = (spot.pages ?? 0) + 1
+    if (!spot.token) spot.end = true
+
+    if (lane === 'recent' && oldest) {
+      // 채널을 처음 넣을 때 읽은 만큼과 지난번에 읽은 날짜까지는 다시 묻지 않는다
+      const firstRead = spot.pages <= NEWS.FIRST_PAGES && Date.parse(oldest) >= Date.parse(c.added_at) - NEWS.FIRST_DAYS * DAY
+      const again = spot.at && oldest >= spot.at
+      if (!spot.at || oldest < spot.at) spot.at = oldest
+      if (firstRead || again) return []
+    }
+    const list = (await details(items.map((x) => x.videoId).filter((id) => !known.has(id)), spend)).filter(fitsLength)
+    // 많이 본 순이라, 한 쪽이 통째로 10만 회 밑이면 그 뒤는 볼 것이 없다
+    if (lane === 'popular' && list.length && list.every((v) => v.views < BURST.VIEWS)) spot.end = true
+    return list.filter((v) => isHit(v, c.usual_views, c.subscribers)).map((v) => ({ ...v, channel_id: c.channel_id }))
+  }
+
+  // [더 찾기]. 누를 때마다 고른 기간 안에서 아직 안 읽은 옛 영상으로 거슬러 간다.
+  const dig = ({ days, kind, channel }) => exclusive('dig', NEWS.DIG_STOP, async (report, spend, left) => {
+    const { exclude } = await words.get()
+    const isHard = hardTest(exclude)
+    const known = new Set((await videos.refresh()).map((v) => v.video_id))
+    const list = (await channels.refresh())
+      .filter((c) => c.status === 'on' && (!kind || c.kind === kind) && (!channel || c.channel_id === channel))
+      .map((c) => ({ ...c }))
+    Object.assign(report, { days, added: 0, hard: 0, left: 0 })
+    state.total = NEWS.DIG_UNITS
+    const use = (n) => { spend(n); state.done = Math.min(report.units, NEWS.DIG_UNITS) }
+    const count = (hits) => {
+      for (const v of hits) {
+        if (known.has(v.video_id)) continue
+        known.add(v.video_id)
+        report.added += 1
+        if (isHard(v.title)) report.hard += 1
+      }
+      state.found = report.added
+    }
+    const room = (need) => {
+      if (left() < need) report.aborted = 'budget'
+      return !report.aborted && report.units < NEWS.DIG_UNITS
+    }
+    const busy = new Set()
+    const failed = new Set()
+    // 채널 하나씩 맡아 돈다. 한 채널이 실패해도 나머지는 계속한다.
+    const together = (pick, work) => Promise.all(Array.from({ length: NEWS.AT_ONCE }, async () => {
+      while (room(10)) {
+        const c = pick()
+        if (!c) return
+        busy.add(c)
+        try {
+          await work(c)
+        } catch (err) {
+          failed.add(c)
+          logFailure(`news:${c.title}`, err)
+          if (isQuotaError(err)) report.aborted = 'quota'
+          else report.errors.push(`${c.title}: ${err.message}`)
+        }
+        busy.delete(c)
+      }
+    }))
+
+    // 먼저 최근 며칠. 더 거슬러 읽을 것이 없으면 조금 더 자주 본다.
+    const hours = list.some((c) => digLeft(c, days)) ? NEWS.DIG_RECENT_HOURS : 1
+    const stale = list.filter((c) => !c.checked_at || ageDays(c.checked_at) * 24 >= hours)
+    const budget = { searches: 0 }
+    await together(() => stale.shift(), async (c) => {
+      const r = await scanChannel(c, use, budget)
+      Object.assign(c, r.patch)
+      count(r.videos)
+    })
+
+    // 그다음은 가장 덜 거슬러 읽은 채널부터. 그래야 모든 채널이 고르게 옛날로 간다.
+    const depth = (c) => (digLeft(c, days) === 'popular' ? `p${c.why?.dig?.popular?.pages ?? 0}`.padStart(6, ' ')
+      : c.why?.dig?.recent?.at ?? 'z')
+    const next = () => list.filter((c) => !busy.has(c) && !failed.has(c) && digLeft(c, days))
+      .sort((a, b) => (days == null
+        ? (a.why?.dig?.turns ?? 0) - (b.why?.dig?.turns ?? 0)
+        : depth(a) < depth(b) ? 1 : -1))[0]
+    await together(next, async (c) => {
+      const spots = structuredClone(c.why?.dig ?? {})
+      const hits = []
+      for (let i = 0; i < NEWS.DIG_PAGES && (i === 0 || room(2)); i++) {
+        const lane = digLeft({ why: { dig: spots } }, days)
+        if (!lane) break
+        spots[lane] ??= {}
+        hits.push(...await digPage(c, lane, spots[lane], use, known))
+      }
+      spots.turns = (spots.turns ?? 0) + 1
+      // 영상을 먼저 적고 자리를 적는다. 중간에 꺼지면 다시 읽을 뿐 빠뜨리지 않는다.
+      await saveVideos(hits)
+      count(hits)
+      const why = { ...c.why, dig: spots }
+      await patchChannel(c.channel_id, { why })
+      c.why = why
+    })
+    report.left = list.filter((c) => digLeft(c, days)).length
   })
 
   // 새로 넣은 채널은 바로 모은다. 다른 일이 도는 중이면 끝난 뒤에 이어서 한다.
@@ -607,7 +738,7 @@ function createNews({
       sendYtError(res, err)
     }
   }
-  const progress = () => ({ running: state.running, done: state.done, total: state.total, last: state.last })
+  const progress = () => ({ running: state.running, done: state.done, total: state.total, found: state.found, last: state.last })
   // 답을 먼저 주고 뒤에서 돌린다
   const start = (res, job) => {
     if (state.running) return res.status(409).json({ error: '이미 모으는 중이에요. 끝나면 화면이 바뀌어요' })
@@ -632,7 +763,10 @@ function createNews({
       const text = String(q.q ?? '').trim().toLowerCase()
 
       // 기간·상태까지 고른 것이 바탕이다. 여기서 갈래별 건수와 '함께 터진 말'을 센다.
-      const base = all.filter((v) => on.has(v.channel_id) && v.status === status && (days == null || ageDays(v.published_at) <= days))
+      // since: 방금 [더 찾기]로 찾은 것만. 서버와 DB 의 시계가 조금 다를 수 있어 몇 초 앞에서부터 본다.
+      const since = Date.parse(q.since) - 5000
+      const base = all.filter((v) => on.has(v.channel_id) && v.status === status
+        && (since ? Date.parse(v.first_seen_at) >= since : days == null || ageDays(v.published_at) <= days))
       const calm = q.hard === '1' ? base : base.filter((v) => !isHard(v.title))
       const picked = calm.filter((v) => {
         const c = on.get(v.channel_id)
@@ -665,6 +799,11 @@ function createNews({
         channels: [...on.values()].map((c) => ({ id: c.channel_id, title: c.title, kind: c.kind }))
           .sort((a, b) => a.title.localeCompare(b.title, 'ko')),
         cands: chans.filter((c) => c.status === 'cand').length,
+        dig: {
+          units: NEWS.DIG_UNITS,
+          left: [...on.values()].filter((c) => (!q.kind || c.kind === q.kind) && (!q.channel || c.channel_id === q.channel)
+            && digLeft(c, days)).length
+        },
         progress: progress()
       })
     } catch (err) {
@@ -693,6 +832,11 @@ function createNews({
   }))
 
   app.post('/api/news/run', requireAuth, wrap(async (req, res) => {
+    if (req.body?.what === 'dig') {
+      const { period, kind, channel } = req.body
+      const days = PERIODS[period] === undefined ? 30 : PERIODS[period]
+      return start(res, () => dig({ days, kind: String(kind ?? ''), channel: String(channel ?? '') }))
+    }
     const term = String(req.body?.term ?? '').trim().slice(0, 60) || null
     start(res, () => (req.body?.what === 'expand' ? expand(NEWS.MANUAL_STOP, term) : scan(NEWS.MANUAL_STOP)))
   }))
