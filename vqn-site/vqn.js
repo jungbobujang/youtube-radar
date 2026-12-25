@@ -7,7 +7,7 @@
 // 표(yt_vqn_*)는 레이더에 붙어 있던 때 것을 그대로 쓴다. 만드는 SQL 은 저장소 TODO-SQL.md 0-J.
 const { timingSafeEqual } = require('crypto')
 const { TAG_VERSION, TAG_NAMES, tagsOf, tagValues, termCountries } = require('./vqn-tags')
-const { isBurst, burstScore, isUsable, footageScore, hooksOf, steadyTopics } = require('./vqn-rank')
+const { isBurst, burstScore, isUsable, footageScore, spreadChannels, hooksOf, steadyTopics } = require('./vqn-rank')
 
 const VQN = {
   // 하루 두 번 자동으로 찾는다(한국 시간). until 은 그때까지 채울 하루 검색 횟수.
@@ -578,7 +578,8 @@ function createVqn({
         views: (a, b) => b.views - a.views,
         reach: (a, b) => (b.reach ?? -1) - (a.reach ?? -1)
       }[req.query.sort] ?? null
-      const found = items.filter((it) => fits(it, filters))
+      const fitting = items.filter((it) => fits(it, filters))
+      const found = lane === 'cc' && !by ? spreadChannels(fitting) : fitting
         .sort((a, b) => (by ? by(a.v, b.v) : b.score - a.score) || (a.v.video_id < b.v.video_id ? -1 : 1))
       const topicOf = new Map()
       for (const t of steady) for (const id of t.ids) if (!topicOf.has(id)) topicOf.set(id, t)

@@ -18,11 +18,31 @@ const burstScore = (v) => Math.log10(Math.max(1, v.views))
 
 // ---- 화면(CC BY): 조회수는 보지 않는다. 화질과 장면으로만 고른다
 // 말로 끌고 가는 영상은 화면만 떼어 쓰기 어렵다.
-const TALK_RE = /레시피|리뷰|강의|강좌|인터뷰|설교|간증|팟캐스트|토크|브이로그|요약|\b(recipes?|review(s|ed)?|lectures?|interviews?|podcast|webinar|sermon|vlog|tutorial|how to|explained|gameplay|reaction)\b/i
+const TALK_RE = /레시피|리뷰|총평|공부법|해결법|이유|(?<![가-힣])[가-힣]{2,4}쌤|강의|강좌|인터뷰|설교|간증|팟캐스트|토크|브이로그|요약|\b(recipes?|review(s|ed)?|lectures?|interviews?|podcast|webinar|sermon|vlog|tutorial|how to|explained|why|gameplay|reaction|reacts?|haul|unboxing)\b/i
+// 말 없이 장면이 이어지는 영상에 흔한 말
+const FOOTAGE_RE = /주행|드라이브|풍경|전경|한 ?바퀴|\b(driving|drive tour|no talking|ambience|street view|scenery)\b/i
+// 매물을 파는 채널도 드론으로 동네를 찍는다. 촬영 꼬리표가 있으면 살아남게 조금만 깎는다.
+const AGENT_RE = /부동산|중개|\breal estate\b/i
+// 제목이나 채널에 이런 말이 있으면 떼어 쓸 장면이 아니다. 지우지 않고 '쓸만한 것'에서만 뺀다.
+const NOT_SCENE = [
+  /플레이리스트|\bplay ?list\b|pʟᴀʏ|노래 ?모음|음악 ?모음|(힐링|카페|수면|감성|명상) ?음악|(?<![가-힣])명상(?!가)|팝송|발라드|통기타|클럽 ?믹스|재즈 ?(팝|타임)|음원|\blo-?fi|\bbgm\b|\bno copyright music\b|\bofficial (audio|m\/?v|music video)\b/i, // 음악
+  /주가|주식|수혜주|급등주|테마주|종목|코스피|코스닥|\bstocks? (price|market|to buy|analysis)\b/i, // 주가
+  /매물|급매|매매|분양 ?(문의|가|정보|안내|현장)|임대 ?(문의|안내)|타경|(상가|아파트|부동산|토지|주택|빌라|오피스텔|건물) ?(경매|투자)|\b(house|home|apartment|condo|property) for (sale|rent)\b/i, // 매물
+  /오디오북|책 ?읽어|듣는 ?소설|\baudio ?books?\b/i, // 낭독
+  /(출국|입국)(?!장|심사|장면| ?층).*airport (departure|arrival)|\bk-?pop\b.*공항/i, // 연예인 출입국
+  /게임 ?플레이|\b(gta|minecraft|roblox|palworld|modded)\b/i, // 게임
+  /민주당|국민의힘|조국혁신당|개혁신당|정치 ?코멘트/ // 국내 정당
+]
+const NOT_SCENE_CHANNEL = /뮤직|음악|music|주식|증권|주가|자본시장|민주당|국민의힘|k-?pop/i
+// 𝐏𝐥𝐚𝐲𝐥𝐢𝐬𝐭 처럼 꾸민 글자는 보통 글자로 바꿔 본다
+const plain = (s) => (s ?? '').normalize('NFKC')
+const isScene = (v) => !NOT_SCENE.some((re) => re.test(plain(v.title))) && !NOT_SCENE_CHANNEL.test(plain(v.channel_title))
+
 function sceneScore(v) {
   const shots = tagValues(v.cc_flags, 's')
   return (v.cc_score ?? 0) + (shots.includes('4K') ? 25 : 0) + (shots.some((s) => s !== '4K') ? 15 : 0)
-    - (TALK_RE.test(v.title) ? 25 : 0)
+    + (FOOTAGE_RE.test(v.title) ? 15 : 0) - (TALK_RE.test(v.title) ? 25 : 0)
+    - (AGENT_RE.test(v.channel_title ?? '') ? 25 : 0) - (isScene(v) ? 0 : 100)
 }
 const isUsable = (v) => v.definition === 'hd' && sceneScore(v) >= 0
 
@@ -32,7 +52,20 @@ function footageScore(v, now = Date.now()) {
   const countries = tagValues(v.cc_flags, 'n')
   return sceneScore(v) + (countries[0] === '한국' ? 60 / countries.length : 0)
     + (days <= 90 ? 40 : days <= 365 ? 25 : days <= 730 ? 10 : 0)
+    - (/shorts/i.test(v.title) ? 30 : 0) // 세로 화면이라 가로 영상에 쓰기 어렵다
 }
+
+// 한 채널이 목록 앞을 다 차지하지 않게, 같은 채널의 둘째 영상부터 점수를 조금씩 더 깎아 뒤로 보낸다.
+const SAME_CHANNEL = 20
+function spreadChannels(items) {
+  const seen = new Map()
+  return [...items].sort(byScore).map((it) => {
+    const n = seen.get(it.v.channel_id) ?? 0
+    seen.set(it.v.channel_id, n + 1)
+    return { ...it, score: it.score - (it.v.channel_id ? n * SAME_CHANNEL : 0) }
+  }).sort(byScore)
+}
+const byScore = (a, b) => b.score - a.score || (a.v.video_id < b.v.video_id ? -1 : 1)
 
 // ---- 제목에서 보이는 끌리는 점
 const HOOKS = [
@@ -181,4 +214,4 @@ function steadyTopics(videos, names, now = Date.now()) {
   return kept
 }
 
-module.exports = { BURST, isBurst, burstScore, isUsable, sceneScore, footageScore, hooksOf, steadyTopics, topicMatcher, wordsOf }
+module.exports = { BURST, isBurst, burstScore, isUsable, sceneScore, footageScore, spreadChannels, hooksOf, steadyTopics, topicMatcher, wordsOf }
